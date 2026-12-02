@@ -67,7 +67,7 @@ class Defaults(unittest.TestCase):
         self.assertTrue(result.endswith(identity))
         self.assertEqual(audit['changed'], ['bin/apply-device-info', 'bin/surface-swap-boot', 'init'])
         self.assertEqual(e['init'][1].count(defaults.SWAP_HOOK), 1)
-        self.assertEqual(audit['swap_below_12g_gib'], 6)
+        self.assertEqual(audit['swap_below_12g_gib'], 0)
 
     def test_overlay_custom_inputs_nonempty_and_idempotent(self):
         raw, identity = self.fixture()

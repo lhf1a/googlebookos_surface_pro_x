@@ -67,6 +67,6 @@ def integrate(raw, root, bundle, c, dpi=300, ksu=True):
     changed = sorted(n for n in e if e[n] != before.get(n))
     if not set(changed) <= allowed:
         raise ValueError('Unrelated baseline change')
-    return packed, dict(dpi=dpi, ksu_manager=ksu, swap_below_12g_gib=6, swap_threshold_kib=12582912, changed=changed,
+    return packed, dict(dpi=dpi, ksu_manager=ksu, swap_below_12g_gib=0, swap_threshold_kib=0, changed=changed,
                         credential_member_last=True, unrelated_entries_byte_identical=True,
                         kernel_replaced=False, userdata_overrides_preserved=True)

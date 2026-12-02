@@ -1,5 +1,6 @@
 #!/bin/busybox sh
-# Persistent 6 GiB swap below 12 GiB detected RAM; never partition/format data.
+# Grow userdata on first boot and clean up legacy <12 GiB swapfile;
+# Android 17 mmd natively manages 150% ZRAM + 8 GiB NVMe writeback.
 set -eu
 if [ "${1:-}" != --android-data ]; then
     export PATH=/bin:/sbin
@@ -7,10 +8,6 @@ if [ "${1:-}" != --android-data ]; then
         *' sq2.rescue=1 '*) echo SWAP_SKIPPED_RESCUE; exit 0;;
     esac
     [ -s /run/sq2-ssd-device ] || { echo SWAP_SKIPPED_NONPERSISTENT; exit 0; }
-    # Detected RAM is Linux MemTotal (KiB), excluding firmware reservations.
-    mem=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-    case "$mem" in ''|*[!0-9]*) echo SWAP_INVALID_MEMTOTAL >&2; exit 1;; esac
-    [ "$mem" -gt 0 ] || { echo SWAP_INVALID_MEMTOTAL >&2; exit 1; }
     mkdir /run/surface-swap-lock 2>/dev/null || exit 0
     trap 'rmdir /run/surface-swap-lock' EXIT
     # The original initramfs worker stays asynchronous. Android writes this
@@ -21,7 +18,7 @@ if [ "${1:-}" != --android-data ]; then
         sleep 1
     done
     [ -f /logs/storage-data-ready ] || { echo STORAGE_SKIPPED_DATA_NOT_READY; exit 0; }
-    # Grow even on >=12GiB devices; only the subsequent swap is RAM-dependent.
+    # Grow userdata on all memory tiers.
     if [ -f /etc/sq2-ssd-partitions ]; then
         grow-image-userdata > /logs/userdata-grow.txt 2>&1 || { echo SWAP_ERROR_USERDATA_GROW_FAILED >&2; exit 1; }
         [ -f /run/spx-userdata-ready ] || exit 1
@@ -29,9 +26,6 @@ if [ "${1:-}" != --android-data ]; then
     case " $(cat /proc/cmdline) " in
         *' sq2.swap=0 '*) echo SWAP_SKIPPED_DISABLED_AFTER_GROW; exit 0;;
     esac
-    if [ "$mem" -ge 12582912 ]; then
-        echo "SWAP_SKIPPED_MEMORY mem_kib=$mem"; exit 0
-    fi
     nsenter -t 1 -m -r -- /debug_ramdisk/busybox sh -s -- --android-data < "$0"
     exit $?
 fi
@@ -45,47 +39,36 @@ set -- $dev
 device=$((0x$1)):$((0x$2))
 bb awk -v dev="$device" '$3 == dev && $5 == "/data" && $6 ~ /(^|,)rw(,|$)/ && / - ext4 / {ok=1} END {exit !ok}' /proc/self/mountinfo || fail userdata-not-rw-ext4
 [ -d /data ] && [ ! -L /data ] || fail data-path
-umask 077
 dir=/data/.surface-swap
+if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+    echo "SWAP_DISABLED_ZRAM_MANAGED"
+    exit 0
+fi
 [ ! -L "$dir" ] || fail directory-symlink
-if [ ! -e "$dir" ]; then bb mkdir "$dir"; fi
 [ -d "$dir" ] && [ "$(bb stat -c '%u:%a' "$dir")" = 0:700 ] || fail directory-ownership-mode
 file=$dir/swapfile
-size=6442450944
-created=0
 tmp=$dir/.swapfile.new
-cleanup() { if [ "$created" = 1 ]; then bb rm -f "$tmp"; fi; }
-trap cleanup EXIT HUP INT TERM
+size=6442450944
+removed=0
+if [ -e "$tmp" ] || [ -L "$tmp" ]; then
+    [ ! -L "$tmp" ] && [ -f "$tmp" ] || fail staging-file-type
+    [ "$(bb stat -c '%u:%a:%h' "$tmp")" = 0:600:1 ] || fail staging-file-ownership-mode
+    [ "$(bb stat -c '%s' "$tmp")" -le "$size" ] || fail staging-file-size
+    bb rm "$tmp" || fail staging-remove
+    removed=1
+fi
 if [ -e "$file" ] || [ -L "$file" ]; then
     [ ! -L "$file" ] && [ -f "$file" ] || fail existing-file-type
     [ "$(bb stat -c '%u:%a:%h:%s' "$file")" = "0:600:1:$size" ] || fail existing-file-ownership-mode-size
-else
-    free=$(bb df -Pk "$dir" | bb awk 'NR == 2 {print $4}')
-    case "$free" in ''|*[!0-9]*) fail free-space;; esac
-    [ "$free" -ge 7340032 ] || fail insufficient-space-6GiB-plus-1GiB-reserve
-    # Only our root-owned, private staging file may be removed after interruption.
-    if [ -e "$tmp" ] || [ -L "$tmp" ]; then
-        [ ! -L "$tmp" ] && [ -f "$tmp" ] || fail staging-file-type
-        [ "$(bb stat -c '%u:%a:%h' "$tmp")" = 0:600:1 ] || fail staging-file-ownership-mode
-        [ "$(bb stat -c '%s' "$tmp")" -le "$size" ] || fail staging-file-size
-        bb rm "$tmp"
+    if bb awk -v file="$file" 'NR > 1 && $1 == file {ok=1} END {exit !ok}' /proc/swaps; then
+        bb swapoff "$file" || fail swapoff
     fi
-    (set -C; : > "$tmp") || fail staging-collision
-    created=1
-    # Write every block: no sparse/truncate/fallocate swapfile holes.
-    bb dd if=/dev/zero of="$tmp" bs=1048576 count=6144 conv=fsync || fail allocation
-    [ "$(bb stat -c '%s' "$tmp")" = "$size" ] || fail allocation-size
-    bb mkswap "$tmp" || fail mkswap
-    bb sync
-    bb mv "$tmp" "$file"
-    created=0
-    bb sync
-    echo "SWAP_CREATED bytes=$size path=$file"
+    bb rm "$file" || fail existing-file-remove
+    removed=1
+    echo "SWAP_LEGACY_REMOVED bytes=$size path=$file"
 fi
-if bb awk -v file="$file" 'NR > 1 && $1 == file {ok=1} END {exit !ok}' /proc/swaps; then
-    echo "SWAP_ALREADY_ACTIVE path=$file"
-else
-    # Existing files are never reformatted, even if swapon rejects their header.
-    bb swapon "$file" || fail swapon
-    echo "SWAP_ENABLED bytes=$size path=$file"
+bb rmdir "$dir" 2>/dev/null || true
+if [ "$removed" = 1 ]; then
+    bb sync
 fi
+echo "SWAP_DISABLED_ZRAM_MANAGED"
