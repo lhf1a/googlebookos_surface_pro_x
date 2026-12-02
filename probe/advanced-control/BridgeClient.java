@@ -126,17 +126,24 @@ final class BridgeClient {
 
     BridgeState loadState(boolean requestRefresh) {
         boolean bridgeOk = false;
+        File stateFile = new File(bridgeDir, "state");
         if (requestRefresh) {
-            try {
-                sendRequest(DriverPolicy.refreshRequest(newNonce()), 3500);
-                bridgeOk = true;
-            } catch (Exception ignored) {
-                bridgeOk = false;
+            int maxAttempts = stateFile.isFile() ? 1 : 2;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                try {
+                    sendRequest(DriverPolicy.refreshRequest(newNonce()), 8000);
+                    bridgeOk = true;
+                    break;
+                } catch (Exception ignored) {
+                    bridgeOk = false;
+                    if (attempt + 1 < maxAttempts) {
+                        SystemClock.sleep(1000);
+                    }
+                }
             }
         }
 
         BridgeState state = new BridgeState();
-        File stateFile = new File(bridgeDir, "state");
         if (stateFile.isFile()) {
             try {
                 String raw = new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8);

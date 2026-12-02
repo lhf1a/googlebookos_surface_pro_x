@@ -73,16 +73,23 @@ final class OtaClient {
 
     OtaState loadState(boolean requestRefresh) {
         boolean bridgeOk = false;
+        File stateFile = new File(bridgeDir, "ota-state");
         if (requestRefresh) {
-            try {
-                sendRequest(OtaPolicy.refreshRequest(newNonce()), 5000, null);
-                bridgeOk = true;
-            } catch (Exception ignored) {
-                bridgeOk = false;
+            int maxAttempts = stateFile.isFile() ? 1 : 2;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                try {
+                    sendRequest(OtaPolicy.refreshRequest(newNonce()), 8000, null);
+                    bridgeOk = true;
+                    break;
+                } catch (Exception ignored) {
+                    bridgeOk = false;
+                    if (attempt + 1 < maxAttempts) {
+                        SystemClock.sleep(1000);
+                    }
+                }
             }
         }
         OtaState state = new OtaState();
-        File stateFile = new File(bridgeDir, "ota-state");
         if (stateFile.isFile()) {
             try {
                 String raw = new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8);

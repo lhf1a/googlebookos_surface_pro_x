@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP_HOOK = b'timeout 600 surface-first-boot > /logs/first-boot.txt 2>&1 &\n'
+SETUP_HOOK = b'timeout 1800 surface-first-boot > /logs/first-boot.txt 2>&1 &\n'
 
 
 def apply(records, bodies, new_record):

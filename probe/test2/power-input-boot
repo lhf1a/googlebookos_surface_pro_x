@@ -11,7 +11,9 @@ done
 # GPIO high for any queued telemetry event (battery/thermal), causing 0.43s
 # s2idle bounce loops. Independent pm8941_pwrkey (PDC 1) and gpio-keys-lid
 # remain wakeup-enabled for reliable power-button and cover-open resume.
-for n in $(seq 1 120); do
+wait_max="${SPX_POWER_BOOT_WAIT_MAX:-0}"
+waited=0
+while true; do
     if [ "$(timeout 3 nsenter -t 1 -m -r -- /system/bin/getprop sys.boot_completed 2>/dev/null || true)" = 1 ]; then
         /bin/refresh-sq2-power-input-nodes
         /bin/cover-input-watch > /logs/cover-input-watch.txt 2>&1 &
@@ -21,6 +23,9 @@ for n in $(seq 1 120); do
         echo SQ2_COVER_AND_POWER_INPUT_READY
         exit 0
     fi
+    waited=$((waited + 1))
+    if [ "$wait_max" -gt 0 ] && [ "$waited" -ge "$wait_max" ]; then
+        exit 1
+    fi
     sleep 1
 done
-exit 1

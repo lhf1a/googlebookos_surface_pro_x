@@ -120,6 +120,46 @@ class SingleUserImage(unittest.TestCase):
                     self.assertIn('ro.hardware.vulkan=adreno', (root / rel).read_text())
                 self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in (root / 'data').rglob('*') if p.is_file()}, before)
 
+    def test_oobe_and_login_packages_masked_pre_init(self):
+        helper = (ROOT / 'probe/test2/apply-single-user').read_text()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bind_log = root / 'bind.log'
+            helper = helper.replace('mount --bind "$target" "$source"', 'cp "$target" "$source"')
+            helper = helper.replace(
+                'mount --bind "$empty_oobe" "$oobe_dir"',
+                f'printf "%s -> %s\\n" "$empty_oobe" "$oobe_dir" >> "{bind_log}"',
+            )
+            (root / 'system').mkdir()
+            (root / 'system/build.prop').write_text(
+                'ro.setupwizard.mode=OPTIONAL\n'
+                'setupwizard.feature.baseline_setupwizard_enabled=true\n'
+            )
+            oobe_dirs = [
+                root / 'product/priv-app/SetupWizardPrebuilt_cl3b',
+                root / 'system_ext/priv-app/SetupWizardDesktopPrebuilt_cl3b',
+                root / 'system_ext/priv-app/Login',
+            ]
+            for d in oobe_dirs:
+                d.mkdir(parents=True)
+                (d / 'dummy.apk').write_bytes(b'PK')
+            result = subprocess.run(['sh', '-c', helper, 'policy', str(root)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('masked_oobe=3', result.stdout)
+            props = (root / 'system/build.prop').read_text().splitlines()
+            self.assertEqual([s for s in props if s.startswith('ro.setupwizard.mode=')], ['ro.setupwizard.mode=DISABLED'])
+            self.assertEqual(
+                [s for s in props if s.startswith('setupwizard.feature.baseline_setupwizard_enabled=')],
+                ['setupwizard.feature.baseline_setupwizard_enabled=false'],
+            )
+            logged = bind_log.read_text().splitlines()
+            self.assertEqual(len(logged), 3)
+            for d in oobe_dirs:
+                self.assertTrue(any(line.endswith(' -> ' + str(d)) for line in logged), logged)
+            empty_dir = root / 'debug_ramdisk/single-user/empty-oobe'
+            self.assertTrue(empty_dir.is_dir())
+            self.assertEqual(list(empty_dir.iterdir()), [])
+
     def test_helper_failure_propagates(self):
         helper = (ROOT / 'probe/test2/apply-single-user').read_text()
         with tempfile.TemporaryDirectory() as td:

@@ -1088,6 +1088,22 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
         from full_image_advanced_control import install as install_advanced_control
         # Recompile this small APK and install its bridge daemon on every assembly, including component reuse.
         install_advanced_control(records, bodies, new_record)
+        # Pre-stage SurfaceTouchCalibration.apk into /vendor/app so USB LiveCD first boot
+        # does not depend on high-I/O runtime `pm install` before launching calibration.
+        qti_prefix = 'etc/sq2-qti-system/'
+        qti_listing = qti_prefix + 'INSTALL_FILES'
+        if qti_listing in bodies and wizard in bodies:
+            touch_vendor_rel = 'app/SurfaceTouchCalibration/SurfaceTouchCalibration.apk'
+            touch_vendor_path = qti_prefix + 'root/' + touch_vendor_rel
+            bodies[touch_vendor_path] = bodies[wizard]
+            records[touch_vendor_path] = new_record(0o100644)
+            if touch_vendor_rel.encode() not in bodies[qti_listing].splitlines():
+                bodies[qti_listing] = bodies[qti_listing].rstrip(b'\n') + b'\n' + touch_vendor_rel.encode() + b'\n'
+            for parent in Path(touch_vendor_path).parents:
+                pkey = parent.as_posix()
+                if pkey != '.' and pkey not in records:
+                    records[pkey] = new_record(0o040755)
+                    bodies[pkey] = b''
     from full_image_hygiene_runtime import (
         EC_STUB_TARGET,
         SYSUI_OVERLAY_REL,

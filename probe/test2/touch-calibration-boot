@@ -80,13 +80,18 @@ display_is_on() {
 }
 android() { timeout "${ANDROID_COMMAND_TIMEOUT:-15}" nsenter -t 1 -m -r -- /system/bin/"$@"; }
 tool=/bin/touch-calibration-profile
-for n in $(seq 1 240); do
+boot_wait_max="${SPX_TOUCH_BOOT_WAIT_MAX:-0}"
+boot_waited=0
+while true; do
     [ "$(android getprop sys.boot_completed 2>/dev/null || true)" = 1 ] && break
+    boot_waited=$((boot_waited + 1))
+    if [ "$boot_wait_max" -gt 0 ] && [ "$boot_waited" -ge "$boot_wait_max" ]; then
+        exit 1
+    fi
     sleep 1
 done
-[ "$(android getprop sys.boot_completed)" = 1 ] || exit 1
 # Wait for the existing post-framework reinitialization, avoiding concurrent restarts.
-for n in $(seq 1 60); do
+for n in $(seq 1 90); do
     grep -q SQ2_COVER_AND_POWER_INPUT_READY /logs/power-input-boot.txt 2>/dev/null && break
     sleep 1
 done
@@ -243,30 +248,63 @@ case "$user" in ''|*[!0-9]*) exit 1;; esac
 pkg=org.surface.touchcalibration.unified
 apk=/etc/sq2-touch-calibration/wizard.apk
 installed=$(android pm path "$pkg" 2>/dev/null | sed -n 's/^package://p' | head -n 1)
-if [ -e /run/sq2-calibration-apk-installed ] && [ -n "$installed" ] && [ -f "/proc/1/root$installed" ]; then
+if [ "$installed" = "/vendor/app/SurfaceTouchCalibration/SurfaceTouchCalibration.apk" ] && [ -f "/proc/1/root$installed" ]; then
+    echo 'Success (preinstalled vendor app)' > /logs/touch-calibration-install.txt
+    touch /run/sq2-calibration-apk-installed
+elif [ -e /run/sq2-calibration-apk-installed ] && [ -n "$installed" ] && [ -f "/proc/1/root$installed" ]; then
     # Install once each boot; helper restarts must not close calibration.
     echo 'Success (installed this boot)' > /logs/touch-calibration-install.txt
 else
-    cp "$apk" /proc/1/root/data/local/tmp/sq2-touch-calibration.apk
-    if ! ANDROID_COMMAND_TIMEOUT=120 android pm install -r --user "$user" /data/local/tmp/sq2-touch-calibration.apk > /logs/touch-calibration-install.txt 2>&1; then
-        if grep -q 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' /logs/touch-calibration-install.txt 2>/dev/null; then
+    install_ok=0
+    : > /logs/touch-calibration-install.txt
+    for attempt in 1 2 3; do
+        cp "$apk" /proc/1/root/data/local/tmp/sq2-touch-calibration.apk
+        if ANDROID_COMMAND_TIMEOUT=120 android pm install -r --user "$user" /data/local/tmp/sq2-touch-calibration.apk >> /logs/touch-calibration-install.txt 2>&1; then
+            install_ok=1
+        elif grep -q 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' /logs/touch-calibration-install.txt 2>/dev/null; then
             # Calibration profiles live under /data/vendor/sq2-touch-calibration; replacing
             # a differently-signed wizard APK preserves all saved calibration data.
             android pm uninstall "$pkg" >> /logs/touch-calibration-install.txt 2>&1 || true
-            ANDROID_COMMAND_TIMEOUT=120 android pm install --user "$user" /data/local/tmp/sq2-touch-calibration.apk >> /logs/touch-calibration-install.txt 2>&1 || true
+            if ANDROID_COMMAND_TIMEOUT=120 android pm install --user "$user" /data/local/tmp/sq2-touch-calibration.apk >> /logs/touch-calibration-install.txt 2>&1; then
+                install_ok=1
+            fi
         fi
+        rm -f /proc/1/root/data/local/tmp/sq2-touch-calibration.apk
+        [ "$install_ok" = 1 ] && break
+        sleep 3
+    done
+    if [ "$install_ok" = 1 ]; then
+        touch /run/sq2-calibration-apk-installed
     fi
-    rm -f /proc/1/root/data/local/tmp/sq2-touch-calibration.apk
-    touch /run/sq2-calibration-apk-installed
 fi
 # Preserve the old signed package/data for rollback; expose only the merged UI.
 android pm disable-user --user "$user" org.surface.touchcalibration > /logs/touch-calibration-legacy-hidden.txt 2>&1 || true
 files=/proc/1/root/data/user_de/$user/$pkg/files
 if [ -d "$files" ] && [ ! -L "$files" ]; then rm -f "$files/request" "$files"/.bridge-*; fi
 if [ "$valid" = 0 ] && [ ! -e "$store/$device.prompted" ] && [ ! -f "$noise_saved" ] && [ ! -e "$noise_saved.disabled" ] && [ ! -f "$tap_saved" ] && [ ! -e /run/touch-disabled ]; then
+    # Wait for first-boot provisioning & HOME settlement so the wizard is never
+    # blocked by OOBE or immediately buried by a late HOME launch.
+    if [ -x /bin/surface-first-boot ]; then
+        for n in $(seq 1 120); do
+            [ -e /run/spx-first-boot-ready ] && break
+            sleep 1
+        done
+    fi
+    for n in $(seq 1 60); do
+        _prov=$(android settings get global device_provisioned 2>/dev/null | tr -d '\r\n' || true)
+        _setup=$(android settings --user "$user" get secure user_setup_complete 2>/dev/null | tr -d '\r\n' || true)
+        [ "$_prov" != 0 ] && [ "$_setup" != 0 ] && break
+        sleep 1
+    done
     # Nonblocking onboarding: never dismiss the lock screen or modify credentials.
-    android am start --user "$user" --windowingMode 1 --ez first_boot true -n "$pkg/org.surface.touchcalibration.MainActivity" > /dev/null 2>&1 ||
-        android am start --user "$user" --ez first_boot true -n "$pkg/org.surface.touchcalibration.MainActivity" > /dev/null
+    : > /logs/touch-calibration-launch.txt
+    for attempt in 1 2 3; do
+        if android am start -W --user "$user" --windowingMode 1 -f 0x10000000 --ez first_boot true -n "$pkg/org.surface.touchcalibration.MainActivity" >> /logs/touch-calibration-launch.txt 2>&1 ||
+           android am start -W --user "$user" -f 0x10000000 --ez first_boot true -n "$pkg/org.surface.touchcalibration.MainActivity" >> /logs/touch-calibration-launch.txt 2>&1; then
+            break
+        fi
+        sleep 2
+    done
 fi
 preview=0;until_time=0;context_sent=0;cycles=0
 reply() { printf '%s\n%s\n' "$nonce" "$1" | "$tool" publish "$files" reply; }

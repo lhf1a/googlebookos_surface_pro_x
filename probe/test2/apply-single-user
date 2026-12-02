@@ -1,5 +1,6 @@
 #!/bin/busybox sh
-# Before Android init: fresh images use the full system user, never a /10 alias.
+# Before Android init: fresh images use the full system user, never a /10 alias,
+# and mask OOBE SetupWizard / HSUM Login packages without modifying super.
 # No access to /data, no credential changes, no user creation/deletion/migration.
 set -eu
 root=${1:-/newroot}
@@ -12,7 +13,7 @@ for rel in prop.default default.prop system/etc/prop.default vendor/default.prop
     # Remove conflicting donor defaults from every property source. Android's
     # property loader trims whitespace; do not leave whitespace-prefixed copies.
     awk '
-        /^[ \t]*(ro\.fw\.mu\.headless_system_user|ro\.fw\.headless_system_user|ro\.fw\.system_user_split|fw\.max_users|fw\.show_multiuserui)[ \t]*=/ {next}
+        /^[ \t]*(ro\.fw\.mu\.headless_system_user|ro\.fw\.headless_system_user|ro\.fw\.system_user_split|fw\.max_users|fw\.show_multiuserui|ro\.setupwizard\.mode|setupwizard\.feature\.baseline_setupwizard_enabled)[ \t]*=/ {next}
         {print}
     ' "$source" > "$target"
     # Keep earlier bind-source inodes alive. Reusing/truncating their path can
@@ -25,7 +26,21 @@ done
 source="$root/system/build.prop"
 target=$(mktemp "$root/debug_ramdisk/single-user/system-policy.XXXXXX")
 cat "$source" > "$target"
-printf '\n# Surface fresh-image single-user policy.\nro.fw.mu.headless_system_user=false\nro.fw.headless_system_user=false\nro.fw.system_user_split=false\nfw.max_users=1\nfw.show_multiuserui=false\n' >> "$target"
+printf '\n# Surface fresh-image single-user & no-OOBE policy.\nro.fw.mu.headless_system_user=false\nro.fw.headless_system_user=false\nro.fw.system_user_split=false\nfw.max_users=1\nfw.show_multiuserui=false\nro.setupwizard.mode=DISABLED\nsetupwizard.feature.baseline_setupwizard_enabled=false\n' >> "$target"
 chmod 644 "$target"
 mount --bind "$target" "$source"
-echo 'SURFACE_SINGLE_USER: fresh userdata, full user 0; existing users are not migrated'
+# Mask SetupWizard and HSUM LoginLauncher priv-app directories before Android init
+# scans packages so OOBE never runs, dexopts, or hijacks HOME, while keeping super bit-exact.
+empty_oobe="$root/debug_ramdisk/single-user/empty-oobe"
+mkdir -p "$empty_oobe"
+chmod 555 "$empty_oobe"
+masked_oobe=0
+for oobe_dir in \
+    "$root"/product/priv-app/SetupWizard* \
+    "$root"/system_ext/priv-app/SetupWizard* \
+    "$root/system_ext/priv-app/Login"; do
+    test -d "$oobe_dir" || continue
+    mount --bind "$empty_oobe" "$oobe_dir"
+    masked_oobe=$((masked_oobe + 1))
+done
+echo "SURFACE_SINGLE_USER: fresh userdata, full user 0; existing users are not migrated; masked_oobe=$masked_oobe"

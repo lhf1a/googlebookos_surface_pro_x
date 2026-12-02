@@ -134,20 +134,25 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 
 if [ "${SPX_AC_BOOT_WAIT:-1}" != "0" ]; then
-    for _i in $(seq 1 240); do
+    _ac_wait_max="${SPX_AC_BOOT_WAIT_MAX:-0}"
+    _ac_waited=0
+    while true; do
         if [ -x "$DATA_ROOT/system/bin/getprop" ] &&
            [ "$(android getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
             break
         fi
+        _ac_waited=$((_ac_waited + 1))
+        if [ "$_ac_wait_max" -gt 0 ] && [ "$_ac_waited" -ge "$_ac_wait_max" ]; then
+            exit 1
+        fi
         sleep 1
     done
-    [ "$(android getprop sys.boot_completed 2>/dev/null || true)" = "1" ] || exit 1
 fi
 
 STORE="$DATA_ROOT/data/vendor/spx-advanced-control"
 SSH_STORE="$STORE/ssh"
 SSH_HOME_DIR="$SSH_STORE/root_ssh"
-mkdir -p "$STORE"
+mkdir -p "$STORE" 2>/dev/null || true
 chmod 700 "$STORE" 2>/dev/null || true
 
 is_rescue_boot() {
@@ -2723,11 +2728,11 @@ handle_request() {
     return 0
 }
 
-restore_saved_governor_on_boot
-restore_touch_disabled_on_boot
-restore_debug_settings_on_boot
-restore_hall_lid_on_boot
-restore_face_settings_on_boot
+restore_saved_governor_on_boot || true
+restore_touch_disabled_on_boot || true
+restore_debug_settings_on_boot || true
+restore_hall_lid_on_boot || true
+restore_face_settings_on_boot || true
 
 active_user=""
 state_sent=0

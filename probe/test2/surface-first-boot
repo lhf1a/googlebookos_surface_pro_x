@@ -1,10 +1,13 @@
 #!/bin/busybox sh
-# Generic user-0 image: skip initial setup, without accounts or network presets.
+# Generic user-0 image: mark device provisioned for user 0 (OOBE packages are
+# already masked pre-init by apply-single-user), without accounts or network presets.
 set -eu
 export PATH=/bin:/sbin
 android() { timeout 15 nsenter -t 1 -m -r -- /system/bin/"$@"; }
+wait_iters="${FIRST_BOOT_WAIT_ITERS:-900}"
+ready_flag="${SPX_FIRST_BOOT_READY_FLAG:-/run/spx-first-boot-ready}"
 ready=0
-for n in $(seq 1 180); do
+for n in $(seq 1 "$wait_iters"); do
     if [ "$(android getprop sys.boot_completed 2>/dev/null || true)" = 1 ]; then
         ready=1
         break
@@ -13,15 +16,19 @@ for n in $(seq 1 180); do
 done
 [ "$ready" = 1 ] || { echo 'FIRST_BOOT_DEFERRED: Android not ready' >&2; exit 1; }
 stamp=/proc/1/root/data/system/surface-first-boot-v1
-[ ! -e "$stamp" ] || exit 0
+if [ -e "$stamp" ]; then
+    touch "$ready_flag" 2>/dev/null || true
+    exit 0
+fi
 [ "$(android am get-current-user)" = 0 ] || {
     echo 'FIRST_BOOT_DEFERRED: expected full user 0' >&2
     exit 1
 }
 android settings put global device_provisioned 1
 android settings --user 0 put secure user_setup_complete 1
-# Disable only setup packages that actually exist; retain account/settings apps.
+# Defensively disable setup packages only if they somehow survived pre-init masking.
 packages=$(android pm list packages --user 0)
+disabled_any=0
 for package in com.google.android.setupwizard com.google.android.desktop.setupwizard; do
     case "
 $packages
@@ -31,12 +38,17 @@ package:$package
 "*)
             android pm disable-user --user 0 "$package"
             android am force-stop --user 0 "$package"
+            disabled_any=1
             ;;
     esac
 done
-# Existing user0-home-boot handles the donor LoginLauncher, but preserves a
-# user's chosen launcher. Do not hard-code a replacement HOME here.
-android am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME
+# Only force HOME when a surviving setup package had to be torn down; when OOBE
+# is masked pre-init, Android boots directly into user 0's launcher without a
+# redundant HOME jump that could cover first-run touch calibration.
+if [ "$disabled_any" = 1 ]; then
+    android am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME
+fi
 printf 'v1\n' > "$stamp"
 chmod 600 "$stamp"
-echo 'SURFACE_FIRST_BOOT: initial setup skipped for user 0'
+touch "$ready_flag" 2>/dev/null || true
+echo 'SURFACE_FIRST_BOOT: device provisioned for user 0'

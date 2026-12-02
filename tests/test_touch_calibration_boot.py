@@ -469,4 +469,72 @@ elif a[:2]==['cmd','activity']:print('10')
                 stub_t.join(timeout=2)
                 log.close()
 
+    def test_preinstalled_vendor_apk_skips_pm_install_and_waits_for_provisioning(self):
+        """Preinstalled /vendor/app APK must skip runtime pm install and wait for device_provisioned=1 before launching."""
+        with tempfile.TemporaryDirectory() as td:
+            w = pathlib.Path(td)
+            def put(path, body, mode=0o644):
+                p = w / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(body); p.chmod(mode); return p
+            put('sys/class/dmi/id/product_uuid', 'test-board\n')
+            put('sys/class/drm/card7-eDP-1/edid', 'x' * 128)
+            put('sys/class/drm/card7-eDP-1/status', 'connected\n')
+            put('sys/class/hidraw/hidraw19/device/uevent', 'HID_ID=001C:0000045E:00000996\n')
+            put('sys/class/hidraw/hidraw19/device/report_descriptor', 'test-hid')
+            put('logs/power-input-boot.txt', 'SQ2_COVER_AND_POWER_INPUT_READY\n')
+            put('etc/iptsd.conf', '[Contacts]\nAspectMax = 2.0\n')
+            put('etc/sq2-touch-calibration/wizard.apk', 'apk')
+            put('android/vendor/app/SurfaceTouchCalibration/SurfaceTouchCalibration.apk', 'apk')
+            put('run/iptsd-hidraw', '/dev/hidraw19\n')
+            (w / 'android/data/local/tmp').mkdir(parents=True)
+            files = w / 'android/data/user_de/0/org.surface.touchcalibration.unified/files'
+            files.mkdir(parents=True)
+            prov_flag = w / 'provisioned'
+            pm_install_marker = w / 'pm_install_called'
+            launched = w / 'launched'
+            put('bin/android', f'''#!/usr/bin/python3
+import sys, pathlib
+a = sys.argv[1:]
+if a[:1] == ['getprop']:
+    print('1')
+elif a[:2] == ['cmd', 'activity']:
+    print('0')
+elif a[:2] == ['pm', 'path']:
+    print('package:/vendor/app/SurfaceTouchCalibration/SurfaceTouchCalibration.apk')
+elif a[:2] == ['pm', 'install']:
+    pathlib.Path({str(pm_install_marker)!r}).touch()
+elif a[:1] == ['settings']:
+    print('1' if pathlib.Path({str(prov_flag)!r}).exists() else '0')
+elif a[:2] == ['am', 'start']:
+    pathlib.Path({str(launched)!r}).write_text(' '.join(a))
+''', 0o755)
+            put('bin/touch-framework-ready', f'#!/bin/sh\ncat "{w}/run/iptsd-calibrated.conf" > "{w}/applied"\n', 0o755)
+            put('bin/touch-services', '#!/bin/sh\nexit 0\n', 0o755)
+            subprocess.run(['g++', '-std=c++17', '-O2', str(R / 'probe/touch-calibration/profile-tool.cpp'), '-o', str(w / 'bin/touch-calibration-profile')], check=True)
+            script = (R / 'probe/test2/touch-calibration-boot').read_text()
+            script = script.replace('android() { timeout "${ANDROID_COMMAND_TIMEOUT:-15}" nsenter -t 1 -m -r -- /system/bin/"$@"; }', f'android() {{ "{w}/bin/android" "$@"; }}')
+            for prefix in ('/proc/1/root', '/sys', '/run', '/logs', '/etc'):
+                script = script.replace(prefix, str(w / ('android' if prefix == '/proc/1/root' else prefix[1:])))
+            script = script.replace('/bin/touch-', str(w / 'bin/touch-')).replace('sleep 1', 'sleep 0.05').replace('sleep 2', 'sleep 0.02')
+            runner = put('runner', script, 0o755)
+            log = (w / 'session.log').open('w')
+            p = subprocess.Popen(['sh', str(runner)], stdout=log, stderr=log)
+            try:
+                # Wait briefly while device_provisioned=0: wizard MUST NOT launch yet.
+                time.sleep(0.4)
+                self.assertFalse(launched.exists(), 'Calibration launched before device_provisioned=1!')
+                self.assertFalse(pm_install_marker.exists(), 'Runtime pm install should be skipped for preinstalled vendor APK!')
+                self.assertIn('preinstalled vendor app', (w / 'logs/touch-calibration-install.txt').read_text())
+                # Now simulate surface-first-boot completing provisioning.
+                prov_flag.touch()
+                end = time.monotonic() + 6
+                while time.monotonic() < end and not launched.exists():
+                    time.sleep(0.05)
+                self.assertTrue(launched.exists(), (w / 'session.log').read_text())
+                self.assertIn('--windowingMode 1', launched.read_text())
+                self.assertIn('-f 0x10000000', launched.read_text())
+            finally:
+                if p.poll() is None:
+                    p.terminate(); p.wait(timeout=8)
+                log.close()
+
 if __name__=='__main__':unittest.main()
