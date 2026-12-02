@@ -1430,6 +1430,7 @@ def build(args, compile_kernel):
     dt=bundle/'android-el2.dtb'
     dt.write_bytes(typec_dtb(dt.read_bytes()))
     dt.write_bytes(module('spx_backlight_dt', 'prepare-spx-backlight-dtb.py').prepare(dt.read_bytes()))
+    dt.write_bytes(module('spx_edp_dt', 'prepare-spx-edp-dtb.py').prepare(dt.read_bytes()))
     dt.write_bytes(module('spx_spmi_pdc_dt', 'prepare-spx-spmi-pdc-dtb.py').prepare(dt.read_bytes()))
     dt.write_bytes(module('spx_cpu_eas_dt', 'prepare-spx-cpu-eas-dtb.py').prepare(dt.read_bytes()))
     dt.write_bytes(module('spx_gpu_bw_dt', 'prepare-spx-gpu-bw-dtb.py').prepare(dt.read_bytes()))

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SPX Kernel Integration <noreply@localhost>
+Date: Wed, 2 Dec 2026 11:13:00 +0800
+Subject: [PATCH] drm/panel-edp & dts: cap SPX eDP at 2.7 Gbps and relax panel delays
+
+On Surface Pro X (SQ1/SQ2), the native 2880x1920@60 panel mode (355.50 MHz
+at 24 bpp, 8.532 Gbps) fits within 4 lanes of HBR (2.7 Gbps = 8.64 Gbps
+effective). Without `link-frequencies` on `mdss_edp` port@1/endpoint,
+`msm_dp_panel_parse_dt()` defaults `max_dp_link_rate` to HBR2 (5.4 Gbps),
+which has much tighter signal margin and is prone to link-training flicker
+or post-reset HPD failures on some units.
+
+Cap the internal eDP endpoint at 2.7 Gbps, add a fallback
+`hpd-absent-delay-ms = <200>` on `edp_panel` so unknown/replacement panels
+also get a safe HPD settle wait, and relax the `LGD 0x0555`
+(`LP129WT112684`) `panel-edp` timing entry from `delay_200_500_e50` to
+`delay_200_500_e200_d200`.
+---
+ arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts | 2 ++
+ drivers/gpu/drm/panel/panel-edp.c                  | 2 +-
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts b/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
+--- a/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
++++ b/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
+@@ -980,6 +980,7 @@
+ 	aux-bus {
+ 		edp_panel: panel {
+ 			compatible = "edp-panel";
++			hpd-absent-delay-ms = <200>;
+ 
+ 			enable-gpios = <&tlmm 130 GPIO_ACTIVE_HIGH>;
+ 
+@@ -1004,6 +1005,7 @@
+ 
+ &mdss_edp_out {
+ 	remote-endpoint = <&edp_panel_in>;
++	link-frequencies = /bits/ 64 <2700000000>;
+ };
+ 
+ &edp_phy {
+diff --git a/drivers/gpu/drm/panel/panel-edp.c b/drivers/gpu/drm/panel/panel-edp.c
+--- a/drivers/gpu/drm/panel/panel-edp.c
++++ b/drivers/gpu/drm/panel/panel-edp.c
+@@ -2103,7 +2103,7 @@ static const struct edp_panel_entry edp_panels[] = {
+ 	EDP_PANEL_ENTRY('K', 'D', 'B', 0x1120, &delay_200_500_e80_d50, "116N29-30NK-C007"),
+ 
+ 	/* SQ2_PANEL_LP129WT112684 */
+-	EDP_PANEL_ENTRY('L', 'G', 'D', 0x0555, &delay_200_500_e50, "LP129WT112684"),
++	EDP_PANEL_ENTRY('L', 'G', 'D', 0x0555, &delay_200_500_e200_d200, "LP129WT112684"),
+ 	EDP_PANEL_ENTRY('K', 'D', 'B', 0x1212, &delay_200_500_e50, "KD116N0930A16"),
+ 	EDP_PANEL_ENTRY('K', 'D', 'B', 0x1707, &delay_200_150_e50, "KD116N2130B12"),
+ 
+-- 
+2.43.0
