@@ -7,7 +7,12 @@
 ## v1.0.1 (2026-12-02)
 
 - **锁定内置 eDP 2.7 Gbps 链路速率与放宽 LGD0555 面板时序（`0020-spx-edp-2.7g-and-panel-timing.patch`、`scripts/prepare-spx-edp-dtb.py`）**：为 SQ2（`android-el2.dtb`）与 SQ1（`android-sq1.dtb`）DTB 的 `mdss_edp`（`port@1/endpoint`）写入 `link-frequencies = /bits/ 64 <2700000000>`，将内置屏链路锁定在 4-lane HBR 2.7 Gbps（满足 `2880x1920@60Hz` 24bpp、`355.5 MHz` 像素时钟所需 `8.532 Gbps <= 8.64 Gbps`），为 `edp_panel` 增加兜底 `hpd-absent-delay-ms = <200>`，并将 `drivers/gpu/drm/panel/panel-edp.c` 中 `LGD 0x0555`（`LP129WT112684`）延时由 `delay_200_500_e50` 放宽为 `delay_200_500_e200_d200`，以规避部分机器在 HBR2 5.4 Gbps 下链路训练闪屏/黑屏问题。
-- **双机实测与升级说明**：通过 ESP OTA 在 **SQ1** 与 **SQ2** 双机实测通过——两者均确认实时 DTB 生效（`2.7 Gbps` + `200 ms`）、`dp_debug` 链路稳定运行在 `rate = 270000` / `bw_code = 10` / `lclk = 270000000`（`2880x1920@60Hz` 24bpp、0 DRM/AUX/GDSC/MMCX 报错），并完成 `s2idle` 休眠唤醒验证（SQ1 完成息屏/亮屏重训与 `pm_test=platform`；SQ2 完成约 4.5 分钟真实 `s2idle` 电源键一键唤醒 `success=1 fail=0`；整夜长时待机及 `v1.0.1` 全量整盘首启仍待后续观察）。本版本 ESP OTA 升级包（`*-ota-esp-v1.0.1.tar.gz`）仅面向 `v1.0.0`（`286.R2` `super`）；`v1.0.0` 之前历史版本请直接使用完整镜像（`*-generic-v1.0.1.img.gz`）全量升级。
+- **彻底屏蔽首次启动向导与登录壳、修复 USB LiveCD 首启桥接权限与触摸校准弹窗**：
+  - 在 `probe/test2/apply-single-user` 中于 Android `init` 启动前使用只读空目录 bind-mount 屏蔽 `product/priv-app/SetupWizard*`、`system_ext/priv-app/SetupWizard*` 与 `system_ext/priv-app/Login`（并写入 `ro.setupwizard.mode=DISABLED`、`setupwizard.feature.baseline_setupwizard_enabled=false`），在不改动 `super` 分区的前提下彻底消除向导与登录壳扫描、闪烁和抢占 HOME；`surface-first-boot` 仅负责置位 `device_provisioned=1` / `user_setup_complete=1` 并发布 `/run/spx-first-boot-ready`。
+  - 移除 `power-input-boot`、`spx-advanced-control-boot`、`spx-ota-boot`、`touch-calibration-boot` 的 120s/240s 硬超时退出（并加固恢复钩子、将 `BridgeClient`/`OtaClient` 首屏握手放宽至 8s + 自动重试），彻底修复慢速 USB LiveCD 首次启动后「高级设置」与「系统更新 / 安装到内置硬盘」提示桥接未就绪（无权限）的问题。
+  - 将 `SurfaceTouchCalibration.apk` 预装至 `/vendor/app/SurfaceTouchCalibration/`（免去 USB 首启高负载下的运行时 `pm install`），并让 `touch-calibration-boot` 显式等待 `/run/spx-first-boot-ready` 与 provisioned 就绪后再带重试拉起全屏校准窗口。
+- **移除冗余的 `<12 GiB` 6 GiB 磁盘 `swapfile`（`probe/test2/surface-swap-boot`）**：Android 17 `mmd` 已原生提供 150% `zram0`（`lz4` + 重压缩）及 8 GiB NVMe 回写文件（`ro.config.ram_based_swap=true`）。移除 `<12 GiB` 内存创建与挂载 6 GiB `/data/.surface-swap/swapfile` 的逻辑（消除 8 GB 机型 SSD swapfile 优先级高于 `zram0` 与首启写盘耗时），保留 `grow-image-userdata` 并安全回收存量 8 GB 设备遗留的旧 6 GiB `swapfile`。
+- **实测范围与升级说明**：已完成 **SQ1** 与 **SQ2** 双机 eDP 2.7 Gbps（`rate = 270000`、`bw_code = 10`、`lclk = 270000000`、0 DRM/AUX/GDSC/MMCX 报错）与 `s2idle` 休眠唤醒实测（SQ1 完成息屏/亮屏重训与 `pm_test=platform`；SQ2 完成约 4.5 分钟真实 `s2idle` 电源键一键唤醒 `success=1 fail=0`），并完成 **USB LiveCD 全新首启实测**（无向导/登录壳直进桌面、自动弹出触摸校准、高级设置桥接权限正常；整夜长时待机仍待后续观察）。本版本 ESP OTA 升级包（`*-ota-esp-v1.0.1.tar.gz`）仅面向 `v1.0.0`（`286.R2` `super`）；`v1.0.0` 之前历史版本请直接使用完整镜像（`*-generic-v1.0.1.img.gz`）全量升级。
 
 ---
 
