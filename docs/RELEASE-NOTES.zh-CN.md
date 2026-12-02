@@ -4,6 +4,13 @@
 
 ---
 
+## v1.0.1 (2026-12-02)
+
+- **锁定内置 eDP 2.7 Gbps 链路速率与放宽 LGD0555 面板时序（`0020-spx-edp-2.7g-and-panel-timing.patch`、`scripts/prepare-spx-edp-dtb.py`）**：为 SQ2（`android-el2.dtb`）与 SQ1（`android-sq1.dtb`）DTB 的 `mdss_edp`（`port@1/endpoint`）写入 `link-frequencies = /bits/ 64 <2700000000>`，将内置屏链路锁定在 4-lane HBR 2.7 Gbps（满足 `2880x1920@60Hz` 24bpp、`355.5 MHz` 像素时钟所需 `8.532 Gbps <= 8.64 Gbps`），为 `edp_panel` 增加兜底 `hpd-absent-delay-ms = <200>`，并将 `drivers/gpu/drm/panel/panel-edp.c` 中 `LGD 0x0555`（`LP129WT112684`）延时由 `delay_200_500_e50` 放宽为 `delay_200_500_e200_d200`，以规避部分机器在 HBR2 5.4 Gbps 下链路训练闪屏/黑屏问题。
+- **双机实测与升级说明**：通过 ESP OTA 在 **SQ1** 与 **SQ2** 双机实测通过——两者均确认实时 DTB 生效（`2.7 Gbps` + `200 ms`）、`dp_debug` 链路稳定运行在 `rate = 270000` / `bw_code = 10` / `lclk = 270000000`（`2880x1920@60Hz` 24bpp、0 DRM/AUX/GDSC/MMCX 报错），并完成 `s2idle` 休眠唤醒验证（SQ1 完成息屏/亮屏重训与 `pm_test=platform`；SQ2 完成约 4.5 分钟真实 `s2idle` 电源键一键唤醒 `success=1 fail=0`；整夜长时待机及 `v1.0.1` 全量整盘首启仍待后续观察）。本版本 ESP OTA 升级包（`*-ota-esp-v1.0.1.tar.gz`）仅面向 `v1.0.0`（`286.R2` `super`）；`v1.0.0` 之前历史版本请直接使用完整镜像（`*-generic-v1.0.1.img.gz`）全量升级。
+
+---
+
 ## v1.0.0 (2026-11-27)
 
 - **修复 SC8180X `mmcx` `s2idle` 唤醒黑屏问题（`0019-pmdomain-qcom-rpmhpd-skip-retention-mmcx.patch`）**：为 `drivers/pmdomain/qcom/rpmhpd.c` 中的 `mmcx` 与 `mmcx_ao` 启用 `.skip_retention_level = true`，使 `rpmhpd_update_level_mapping()` 将 `enable_corner` 对齐到 `cmd-db` 的硬件 `mmcx.mol = 0x40 (LOW_SVS)`（同时保留空闲时彻底掉电至 `corner = 0`）。彻底解决无外接 DP 时显示、Venus（5 秒自动释放）与相机同时 runtime-suspend 后，下次唤醒因向 `mmcx` 投出低于 `mmcx.mol` 的 `RETENTION (0x10)` 导致全部 7 个 MMCX GDSC 超时（`status stuck at 'off'`）、`ae00000.display-subsystem` 被永久置为 `runtime_status = error` 及唤醒黑屏/SystemUI ANR 的故障。

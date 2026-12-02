@@ -4,6 +4,13 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.0.1 (2026-12-02)
+
+- **eDP 2.7 Gbps Link Rate Cap & LGD0555 Panel Timing Hardening (`0020-spx-edp-2.7g-and-panel-timing.patch`, `scripts/prepare-spx-edp-dtb.py`)**: Caps the internal SC8180X eDP controller (`mdss_edp` `port@1/endpoint`) to 4-lane HBR 2.7 Gbps (`link-frequencies = /bits/ 64 <2700000000>`, sufficient for `2880x1920@60Hz` 24bpp at `355.5 MHz` pixel clock = `8.532 Gbps <= 8.64 Gbps`), adds `hpd-absent-delay-ms = <200>` fallback to `edp_panel` in both SQ2 (`android-el2.dtb`) and SQ1 (`android-sq1.dtb`) DTBs, and relaxes `LGD 0x0555` (`LP129WT112684`) panel timings in `drivers/gpu/drm/panel/panel-edp.c` from `delay_200_500_e50` to `delay_200_500_e200_d200` to mitigate HBR2 5.4 Gbps link-training flicker/black-screen issues across panel/unit variations.
+- **Verification & Upgrade Policy**: Hardware-verified via ESP OTA on both **SQ1** and **SQ2**: both confirmed live DTB properties (`link-frequencies = 2.7 Gbps`, `hpd-absent-delay-ms = 200 ms`), `dp_debug` trained at `rate = 270000` / `bw_code = 10` / `lclk = 270000000` (`2880x1920@60Hz` 24bpp, zero DRM/AUX/GDSC/MMCX errors), and clean `s2idle` suspend/resume (SQ1 DPMS off/on + `pm_test=platform`; SQ2 ~4.5 min real `s2idle` power-button wake `success=1 fail=0`; multi-hour overnight standby and fresh-boot validation of the `v1.0.1` full disk image remain to be observed). The ESP OTA package (`*-ota-esp-v1.0.1.tar.gz`) targets `v1.0.0` (`286.R2` `super`); devices on older pre-`v1.0.0` bases should upgrade using the full disk image (`*-generic-v1.0.1.img.gz`).
+
+---
+
 ## v1.0.0 (2026-11-27)
 
 - **SC8180X `mmcx` `s2idle` Black-Screen Wake Fix (`0019-pmdomain-qcom-rpmhpd-skip-retention-mmcx.patch`)**: Set `.skip_retention_level = true` on `mmcx` and `mmcx_ao` in `drivers/pmdomain/qcom/rpmhpd.c` so `rpmhpd_update_level_mapping()` aligns `enable_corner` with hardware `mmcx.mol = 0x40 (LOW_SVS)` from `cmd-db` while retaining full power-off (`corner = 0`) when idle. Fixes the post-sleep black-screen / SystemUI ANR failure where all 7 MMCX GDSCs (`mdss_gdsc`, `titan_top_gdsc`, `ife_{0,1}_gdsc`, `venus_gdsc`, `vcodec{0,1}_gdsc`) timed out (`status stuck at 'off'`) and poisoned `ae00000.display-subsystem` (`runtime_status = error`) whenever display, Venus (5s autosuspend), and camera all runtime-suspended simultaneously with no external DP monitor attached.
