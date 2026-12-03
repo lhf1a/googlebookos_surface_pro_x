@@ -1,0 +1,73 @@
+#!/bin/busybox sh
+# One-shot per-userdata setup: enable Android 17 Display Compat Mode override
+# for Cross-Device AppCast (com.google.ambient.streaming) so moving its window
+# between heterogeneous-DPI displays (e.g. internal 300dpi <-> external 4K)
+# does not recreate AppCastActivity and tear down the active streaming session.
+# Never overwrites a user's later `am compat reset` once stamped.
+set -eu
+
+export PATH="${SPX_DISPLAY_COMPAT_PATH:-/bin:/sbin:/usr/bin:/usr/sbin:${PATH:-}}"
+
+DATA_ROOT="${SPX_DISPLAY_COMPAT_ROOT:-/proc/1/root}"
+CMDLINE="${SPX_DISPLAY_COMPAT_CMDLINE:-/proc/cmdline}"
+LOCK_DIR="${SPX_DISPLAY_COMPAT_LOCK_DIR:-/run/spx-display-compat-lock}"
+STATE_DIR="$DATA_ROOT/data/vendor/spx-display-compat"
+STAMP="$STATE_DIR/done-v1"
+BOOT_WAIT_MAX="${SPX_DISPLAY_COMPAT_BOOT_WAIT_MAX:-240}"
+BOOT_WAIT_SLEEP="${SPX_DISPLAY_COMPAT_BOOT_WAIT_SLEEP:-1}"
+CMD_TIMEOUT="${SPX_DISPLAY_COMPAT_CMD_TIMEOUT:-15}"
+
+CHANGE_NAME="OVERRIDE_ENABLE_DISPLAY_COMPAT_MODE"
+TARGET_PACKAGES="com.google.ambient.streaming"
+
+if [ -r "$CMDLINE" ] && grep -qw 'sq2\.rescue=1' "$CMDLINE"; then
+    exit 0
+fi
+
+android() {
+    if [ -n "${SPX_DISPLAY_COMPAT_ANDROID_WRAPPER:-}" ]; then
+        timeout "$CMD_TIMEOUT" "$SPX_DISPLAY_COMPAT_ANDROID_WRAPPER" "$@"
+    else
+        timeout "$CMD_TIMEOUT" nsenter -t 1 -m -r -- /system/bin/"$@"
+    fi
+}
+
+if [ "${SPX_DISPLAY_COMPAT_SKIP_BOOT_WAIT:-0}" != 1 ]; then
+    ready=0
+    i=0
+    while [ "$i" -lt "$BOOT_WAIT_MAX" ]; do
+        if [ "$(android getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+            ready=1
+            break
+        fi
+        sleep "$BOOT_WAIT_SLEEP"
+        i=$((i + 1))
+    done
+    [ "$ready" = 1 ] || exit 1
+fi
+
+[ ! -f "$STAMP" ] || exit 0
+
+mkdir -p "$(dirname "$LOCK_DIR")"
+mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
+[ ! -f "$STAMP" ] || exit 0
+
+pkgs=$(android pm list packages -u 2>/dev/null | tr -d '\r' || true)
+[ -n "$pkgs" ] || exit 1
+
+applied=""
+for pkg in $TARGET_PACKAGES; do
+    if ! printf '%s\n' "$pkgs" | grep -Fxq "package:$pkg"; then
+        continue
+    fi
+    android am compat enable "$CHANGE_NAME" "$pkg"
+    applied="${applied}${pkg}
+"
+done
+
+mkdir -p "$STATE_DIR"
+printf '%s' "$applied" > "$STAMP.tmp"
+mv "$STAMP.tmp" "$STAMP"
+echo "SPX_DISPLAY_COMPAT_SETUP_COMPLETE"
