@@ -8,9 +8,11 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +26,57 @@ class InputTests(unittest.TestCase):
     def test_rejects_unrecognized_input(self):
         with self.assertRaises(ValueError):
             module.prepare(b'not an ELF')
+
+
+class VolumeDescriptorTests(unittest.TestCase):
+    @staticmethod
+    def library(code, executable=True):
+        header = bytearray(120)
+        header[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<HH', header, 16, 3, 183)
+        struct.pack_into('<Q', header, 32, 64)
+        struct.pack_into('<HH', header, 54, 56, 1)
+        struct.pack_into('<IIQQQQ', header, 64, 1, 5 if executable else 4,
+                         len(header), 0, 0, len(code))
+        return bytes(header) + code
+
+    def test_only_volume_store_changes_and_reuse_is_idempotent(self):
+        code = module.DESCRIPTOR_PREFIX + module.VOLUME_CTRL + module.DESCRIPTOR_SUFFIX
+        original = self.library(code)
+        fixed = module.mixer_volume_descriptor(original)
+        pos = len(original) - len(code) + len(module.DESCRIPTOR_PREFIX)
+        self.assertEqual(fixed, original[:pos] + module.VOLUME_NONE + original[pos + 4:])
+        self.assertEqual(sum(a != b for a, b in zip(original, fixed)), 1)
+        self.assertEqual(module.mixer_volume_descriptor(fixed), fixed)
+
+    def test_rejects_missing_ambiguous_or_non_executable_store(self):
+        code = module.DESCRIPTOR_PREFIX + module.VOLUME_CTRL + module.DESCRIPTOR_SUFFIX
+        for data in (self.library(b'other'), self.library(code * 2), self.library(code, False)):
+            with self.subTest(length=len(data)), self.assertRaises(ValueError):
+                module.mixer_volume_descriptor(data)
+
+
+class SpeakerRuntimeTests(unittest.TestCase):
+    def test_install_updates_hal_and_speaker_service_on_repeated_assembly(self):
+        records = {}
+        bodies = {'etc/sq2-audio/audio-hal': b'donor', 'etc/shadow': b'identity',
+                  'bin/audio-framework-boot': b'# existing helper\n' + module.AUDIO_RESTART,
+                  module.AUDIO_APEX: b'audio apex'}
+        with patch.object(module, 'prepare', return_value=b'patched'), \
+             patch.object(module, 'build_dynamics_library', return_value=b'fixed effect'), \
+             patch.object(module, 'build_dynamics_jar', return_value=b'dex jar'):
+            for _ in range(2):
+                module.install(bodies, records, lambda mode: mode)
+                self.assertEqual(bodies['etc/sq2-audio/audio-hal'], b'patched')
+                self.assertEqual(bodies[module.DYNAMICS_JAR], b'dex jar')
+                self.assertIn(b'/vendor/framework/spx-speaker-dynamics.jar', bodies[module.DYNAMICS_RC])
+                self.assertEqual(records[module.DYNAMICS_JAR], 0o100644)
+                self.assertEqual(records[str(Path(module.DYNAMICS_JAR).parent)], 0o040755)
+                self.assertEqual(bodies['etc/shadow'], b'identity')
+                self.assertEqual(bodies[module.DYNAMICS_LIB], b'fixed effect')
+                self.assertEqual(records[module.DYNAMICS_LIB], 0o100644)
+                self.assertEqual(bodies['bin/audio-framework-boot'],
+                                 b'# existing helper\n' + module.EFFECT_BOOT + module.AUDIO_RESTART)
 
 
 @unittest.skipUnless(os.environ.get('SQ2_AUDIO_DONOR'),
@@ -55,10 +108,14 @@ class InstructionTests(unittest.TestCase):
     def literal(data):
         return '.byte ' + ','.join(map(str, data)) + '\n'
 
-    def test_only_two_executable_ranges_change(self):
+    def test_only_expected_executable_ranges_change(self):
         self.assertEqual(hashlib.sha256(self.candidate).hexdigest(), module.OUTPUT)
         self.assertEqual(len(self.original), len(self.candidate))
         restored = bytearray(self.candidate)
+        for a, n in ((0xd1a7c, 36), (0xd1af4, 8), (0xd1bc8, 40), (0xd1f04, 12)):
+            restored[a:a+n] = self.original[a:a+n]
+        self.assertEqual(hashlib.sha256(restored).hexdigest(), module.BUFFERED)
+        self.assertEqual(module.prepare(bytes(restored)), self.candidate)
         for a, n in ((0x9bc0c, 48), (0xd6734, 72)):
             restored[a:a+n] = self.original[a:a+n]
         self.assertEqual(bytes(restored), self.original)
@@ -66,17 +123,59 @@ class InstructionTests(unittest.TestCase):
     def test_component_reuse_is_idempotent(self):
         self.assertEqual(module.prepare(self.candidate), self.candidate)
 
-    def test_runtime_install_only_replaces_hal(self):
+    def test_assembly_installs_the_patched_donor(self):
         bodies = {'etc/sq2-audio/audio-hal': self.original,
-                  'etc/shadow': b'private fixture',
-                  'bin/audio-framework-boot': b'unchanged boot helper'}
-        before = dict(bodies)
-        module.install(bodies)
-        self.assertEqual(bodies['etc/sq2-audio/audio-hal'], self.candidate)
-        self.assertEqual({k for k in bodies if bodies[k] != before[k]},
-                         {'etc/sq2-audio/audio-hal'})
-        module.install(bodies)
-        self.assertEqual(bodies['etc/sq2-audio/audio-hal'], self.candidate)
+                  'bin/audio-framework-boot': b'# existing helper\n' + module.AUDIO_RESTART,
+                  module.AUDIO_APEX: b'audio apex'}
+        records = {}
+        with patch.object(module, 'build_dynamics_library', return_value=b'fixed effect'), \
+             patch.object(module, 'build_dynamics_jar', return_value=b'dex jar'):
+            module.install(bodies, records, lambda mode: mode)
+            self.assertEqual(bodies['etc/sq2-audio/audio-hal'], self.candidate)
+            self.assertEqual(bodies['bin/audio-framework-boot'],
+                                 b'# existing helper\n' + module.EFFECT_BOOT + module.AUDIO_RESTART)
+
+    def test_literal_start_and_transfer_dispatch(self):
+        # Execute the actual donor register/branch layouts; stand in for the two
+        # ALSA methods and the caller's logging/return continuations.
+        for start in (True, False):
+            if start:
+                base, size, alternate, alt_size = 0xd1a7c, 36, 0xd1af4, 8
+                success, capture, output = 0xd1ab8, 0xd46a0, 0xeeab0
+            else:
+                base, size, alternate, alt_size = 0xd1bc8, 40, 0xd1f04, 12
+                success, capture, output = 0xd1c08, 0xd5a70, 0xeeb00
+            sections = {
+                base: self.literal(self.candidate[base:base+size]),
+                base + size: 'b finish',
+                success: 'mov w9,#1\nstr w9,[x19,#4]\nb finish',
+                alternate: self.literal(self.candidate[alternate:alternate+alt_size]),
+                capture: 'mov w9,#1\nstr w9,[x0,#8]\nldr w0,[x0]\nret',
+                output: 'mov w9,#2\nstr w9,[x0,#8]\nldr w0,[x0]\nret',
+            }
+            if not start:
+                sections[0xd1e34] = 'b finish'
+            code = ('stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\n'
+                    'mov x19,x0\nmov x20,x3\nsite:\n')
+            for address, body in sorted(sections.items()):
+                code += f'.org site+{address-base}\n{body}\n'
+            code += 'finish: ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret\n'
+            source = r"""
+            #include <stdio.h>
+            extern int testfn(void*);
+            int main(void) {
+                for(int capture=0;capture<2;++capture)
+                    for(int fail=0;fail<2;++fail) {
+                        int ctx[40]={0}; ctx[0]=fail?-5:0;
+                        ((unsigned char*)ctx)[132]=capture;
+                        int ret=testfn(ctx);
+                        printf("%d %d %d\n",ret,ctx[1],ctx[2]);
+                    }
+                return 0;
+            }"""
+            with self.subTest(start=start):
+                self.assertEqual(self.execute(code, source),
+                                 f'0 {int(start)} 2\n-5 0 2\n0 1 1\n-5 0 1\n')
 
     def test_latency_primary_only(self):
         source = r'''

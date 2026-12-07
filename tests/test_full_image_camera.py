@@ -63,7 +63,7 @@ class CameraAssembly(unittest.TestCase):
                     return SimpleNamespace(build=lambda root: ({
                         "etc/sq2-touch-calibration/wizard.apk": (0o100644, b"wizard")}, {}))
                 if filename == "prepare-sq2-primary-audio.py":
-                    return SimpleNamespace(install=lambda bodies: None)
+                    return SimpleNamespace(install=lambda *_args: None)
                 return loader(name, filename)
             output = root/"runtime.gz"
             with patch.object(image, "module", side_effect=load):

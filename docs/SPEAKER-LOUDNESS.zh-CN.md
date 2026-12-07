@@ -5,8 +5,10 @@
 `scripts/prepare-sq2-primary-audio.py` 由 `assemble_runtime` 在麦克风修正版 donor HAL 上调用，用于适配内置播放：
 - 将 PRIMARY 输出名义延迟改为 10 ms（48 kHz 下 480 帧）。
 - 将内置播放代理的物理缓冲请求设为至少 5760 帧（默认四周期为 4×1440 帧）。
-- 保留麦克风、USB 代理、MMAP、模拟器 pacing 与底层写函数。
-- 输出修补 HAL SHA256：`65ecd30b575ab81517d86456386842faa65496075216c8c6ae8d2dd7ef8af6e1`。
+- 内置扬声器使用供体 HAL 已有的同步 ALSA 起播和写入函数，由声卡决定写入节奏。麦克风采集、USB、MMAP 和模拟输出继续使用原有路径。
+- 输出修补 HAL SHA256：`079c9a14fa60ce5247d2542947bd10a56db6f967d3844824319dea875f0ee078`。
+
+原有输出由软件计时器控制，写入延迟时可能直接将整块音频标为已处理。同步写入会等待实体 PCM 缓冲出现空间，再将下一块音频交给 ALSA。
 
 ## 停播静音顺序与 DSP 启动检查
 
@@ -16,11 +18,25 @@
 ## 扬声器增益默认值
 
 - `probe/test2/audio-speaker-route` 的 `enable` 分支将 RX7/RX8 Digital Volume 设为 **84**（**0 dB**），相比原始 **72**（−12 dB）提高 12 dB。
-- PA 上电行为、DAC/COMP/BOOST 成对端口、VISENSE、HAL、固件、麦克风与均衡配置保持不变。
+- 路由使用原有的功放启动增益，并启用左右两侧的 DAC、COMP 和 BOOST 端口。
+
+## Android 内置扬声器压缩器
+
+Android 会对仅输出到内置扬声器的每个活动播放会话启用 `DynamicsProcessing`。默认配置使用 −1 dB 输入增益、三段压缩和 −2 dB 限幅阈值。输出到 USB、蓝牙或同时输出到扬声器与其他设备的会话会旁路此配置。停止播放后，服务会释放该会话的效果。
+
+扬声器播放期间，服务在全局混音上保留一个未启用的效果句柄，以便识别全局均衡器接管。Equalizer314 接管混音时，服务会释放各会话的默认效果。应用交还控制权后，扬声器会话会恢复默认配置。播放应用也可以为自己的会话接管效果。
+
+AudioFlinger 在混音器中应用音轨和媒体音量。原版 DynamicsProcessing 重建处理引擎时可能丢失已保存的音量。启动脚本在重启音频服务前，从音频 APEX 路径加载调整了效果描述符的库，使混音器在效果重新配置时也能保持音量。
+
+## Equalizer314 多段压缩器
+
+Equalizer314 可以将 Android DynamicsProcessing 挂载到全局混音（会话 0）。WSA881x 的 COMP 端口属于硬件扬声器路由。
+
+前级和均衡器同时提升增益时，高媒体音量下的扬声器 PCM 输出可能发生削波。应根据已保存曲线的峰值增益预留余量。
 
 ## 构建集成
 
-`build-source-boot.py` 刷新 `audio-speaker-route`，校验打包脚本与源码一致，并在审计中记录 `speaker_rx_raw=[84,84]`、`speaker_rx_db=0`、`speaker_gain_change_db=12` 及 `speaker_route_sha256`。可通过 `SQ2_AUDIO_BOOT_IMAGE=/absolute/path/to/native-combined-initramfs.cpio.gz` 检查真实归档中的最终脚本。
+运行 `test_primary_audio_candidate.py` 时，用 `SQ2_AUDIO_DONOR` 指向私有麦克风修正版 HAL，可验证播放和采集的分支指令。运行 `test_sq2_speaker_default.py` 时，用 `SQ2_AUDIO_BOOT_IMAGE` 指向最终组装的 initramfs，可核对已打包的扬声器路由。
 
 ## 硬件备注：SQ2 `ldoe14` XOB 供电轨
 

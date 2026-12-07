@@ -1,0 +1,10 @@
+service vendor.spx-speaker-dynamics /system/bin/sh -c "exec /system/bin/app_process /system/bin --nice-name=spx-speaker-dynamics org.surface.audio.DefaultDynamics"
+    class late_start
+    disabled
+    user shell
+    group shell
+    seclabel u:r:shell:s0
+    setenv CLASSPATH /vendor/framework/spx-speaker-dynamics.jar
+
+on property:sys.boot_completed=1 && property:init.svc.audioserver=running
+    restart vendor.spx-speaker-dynamics

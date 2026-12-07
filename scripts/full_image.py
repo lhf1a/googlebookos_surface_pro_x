@@ -1024,7 +1024,7 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
         bodies[name] = body
     # Apply after component reuse too; keep input metadata and credentials
     # separate, and never inherit the old 4096-frame playback cadence.
-    module('primary_audio', 'prepare-sq2-primary-audio.py').install(bodies)
+    module('primary_audio', 'prepare-sq2-primary-audio.py').install(bodies, records, new_record)
     graphics_report = None
     if graphics == 'mesa':
         graphics_report = mesa_runtime(records, bodies)

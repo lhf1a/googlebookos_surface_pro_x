@@ -30,7 +30,7 @@ class SensorAssembly(unittest.TestCase):
                 if filename=='build-touch-calibration.py':
                     return SimpleNamespace(build=lambda root:({'etc/sq2-touch-calibration/wizard.apk':(0o100644,b'wizard')},{}))
                 if filename=='prepare-sq2-primary-audio.py':
-                    return SimpleNamespace(install=lambda bodies:None)
+                    return SimpleNamespace(install=lambda *_args:None)
                 return loader(name,filename)
             output=private/'runtime.gz'
             with patch.object(image,'module',side_effect=load):

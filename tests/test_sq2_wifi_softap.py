@@ -123,7 +123,7 @@ class Sq2WifiSoftApTests(unittest.TestCase):
                         )
                     )
                 if filename == "prepare-sq2-primary-audio.py":
-                    return SimpleNamespace(install=lambda _bodies: None)
+                    return SimpleNamespace(install=lambda *_args: None)
                 return loader(name, filename)
 
             output = root / "runtime.gz"
