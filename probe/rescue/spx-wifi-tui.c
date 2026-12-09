@@ -70,8 +70,13 @@ typedef struct {
     const char *sys_net;
     const char *esp_dir;
     const char *start_android;
+    const char *sftp_server;
     char wifi_iface[32];
 } cfg_t;
+
+static bool has_sftp_server(const cfg_t *cfg) {
+    return cfg && cfg->sftp_server && cfg->sftp_server[0] && access(cfg->sftp_server, X_OK) == 0;
+}
 
 static volatile sig_atomic_t g_resized = 0;
 static volatile sig_atomic_t g_quit = 0;
@@ -978,7 +983,11 @@ static bool connect_wifi(const cfg_t *cfg, const unsigned char *ssid_raw, size_t
         usleep(500000);
     }
     if (ip[0]) {
-        snprintf(err_out, err_cap, "Connected! IP=%s (SSH: ssh root@%s, pass: 000000)", ip, ip);
+        if (has_sftp_server(cfg)) {
+            snprintf(err_out, err_cap, "Connected! IP=%s (SSH/SFTP: root@%s, pass: 000000)", ip, ip);
+        } else {
+            snprintf(err_out, err_cap, "Connected! IP=%s (SSH: ssh root@%s, pass: 000000)", ip, ip);
+        }
     } else {
         snprintf(err_out, err_cap, "Associated, waiting for DHCP lease...");
     }
@@ -1120,10 +1129,19 @@ static void draw_ui(tui_state_t *st) {
     print_clipped(line, cols - 2);
     printf("|\r\n");
 
+    bool sftp_ok = has_sftp_server(st->cfg);
     if (ssh_ip) {
-        snprintf(line, sizeof(line), " SSH: ssh root@%s  (default pass: 000000 | pubkey enabled)", ssh_ip);
+        if (sftp_ok) {
+            snprintf(line, sizeof(line), " SSH/SFTP: root@%s:22  (pass: 000000 | pubkey | sftp ready)", ssh_ip);
+        } else {
+            snprintf(line, sizeof(line), " SSH: ssh root@%s  (default pass: 000000 | pubkey enabled)", ssh_ip);
+        }
     } else {
-        snprintf(line, sizeof(line), " SSH: port 22 listening (default pass: 000000 | connect Wi-Fi/USB)");
+        if (sftp_ok) {
+            snprintf(line, sizeof(line), " SSH/SFTP: port 22 listening (pass: 000000 | connect Wi-Fi/USB)");
+        } else {
+            snprintf(line, sizeof(line), " SSH: port 22 listening (default pass: 000000 | connect Wi-Fi/USB)");
+        }
     }
     printf("|\033[32m");
     print_clipped(line, cols - 2);
@@ -1492,7 +1510,7 @@ static void print_usage(void) {
            "  --connect <ssid> [passphrase]  Connect to Wi-Fi and request DHCP lease\n"
            "    [--hidden] [--open] [--wpa3]\n"
            "  --disconnect                   Disconnect Wi-Fi and stop rescue DHCP\n"
-           "  --status                       Print Wi-Fi, USB NIC and SSH IP status\n"
+           "  --status                       Print Wi-Fi, USB NIC, SSH and SFTP status\n"
            "  -h, --help                     Show this help\n");
 }
 
@@ -1508,6 +1526,7 @@ int main(int argc, char **argv) {
     cfg.sys_net = env_or("SPX_SYS_NET", "/sys/class/net");
     cfg.esp_dir = env_or("SPX_ESP_DIR", "/media/esp");
     cfg.start_android = env_or("SPX_START_ANDROID", "/bin/start-android");
+    cfg.sftp_server = env_or("SPX_SFTP_SERVER", "/usr/libexec/sftp-server");
     detect_wifi_iface(&cfg);
 
     if (argc <= 1) {
@@ -1530,6 +1549,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < cnt; i++) {
             printf("usb_iface=%s ip=%s\n", usb[i].name, usb[i].ip[0] ? usb[i].ip : "none");
         }
+        printf("sftp=%s\n", has_sftp_server(&cfg) ? "ready" : "unavailable");
         return 0;
     }
 

@@ -14,7 +14,16 @@ ESP_DIR="${ROOT_PREFIX}/media/esp"
 DROPBEAR_BIN="${SPX_DROPBEAR_BIN:-dropbear}"
 DROPBEARKEY_BIN="${SPX_DROPBEARKEY_BIN:-dropbearkey}"
 MKPASSWD_BIN="${SPX_MKPASSWD_BIN:-mkpasswd}"
+SFTP_SERVER_BIN="${SPX_SFTP_SERVER_BIN:-${ROOT_PREFIX}/usr/libexec/sftp-server}"
 DEFAULT_PASS="000000"
+
+sftp_state() {
+    if [ -x "$SFTP_SERVER_BIN" ]; then
+        echo "ready"
+    else
+        echo "missing"
+    fi
+}
 
 is_rescue_boot() {
     [ -r "$CMDLINE_FILE" ] || return 1
@@ -144,7 +153,7 @@ cmd_start() {
         sleep 1
     fi
     if is_running_dropbear; then
-        echo "SPX_RESCUE_SSH_READY pid=$(cat "$RUN_DIR/dropbear.pid") port=22 auth=pubkey+password"
+        echo "SPX_RESCUE_SSH_READY pid=$(cat "$RUN_DIR/dropbear.pid") port=22 auth=pubkey+password sftp=$(sftp_state)"
         return 0
     fi
     echo "SPX_RESCUE_SSH_FAILED: dropbear did not stay running" >&2
@@ -176,9 +185,9 @@ cmd_stop() {
 
 cmd_status() {
     if is_running_dropbear; then
-        echo "ssh=running pid=$(cat "$RUN_DIR/dropbear.pid") port=22 auth=pubkey+password(default:000000)"
+        echo "ssh=running pid=$(cat "$RUN_DIR/dropbear.pid") port=22 auth=pubkey+password(default:000000) sftp=$(sftp_state)"
     else
-        echo "ssh=stopped"
+        echo "ssh=stopped sftp=$(sftp_state)"
     fi
     auth_keys="$HOME_ROOT/.ssh/authorized_keys"
     key_count=$(grep -Ec '^(ssh-|ecdsa-|sk-)' "$auth_keys" 2>/dev/null || true)

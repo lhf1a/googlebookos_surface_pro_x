@@ -1191,7 +1191,13 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
         privacy = anonymize(records, bodies, new_record)
         (output.parent/'PRIVACY.json').write_text(json.dumps(privacy, indent=2)+'\n')
     from full_image_rescue import install as install_rescue
-    install_rescue(records, bodies, new_record, compiled_wifi_tui=compiled_helpers.get('bin/spx-wifi-tui'))
+    install_rescue(
+        records,
+        bodies,
+        new_record,
+        compiled_wifi_tui=compiled_helpers.get('bin/spx-wifi-tui'),
+        compiled_sftp_server=compiled_helpers.get('usr/libexec/sftp-server'),
+    )
     from full_image_ota import install as install_ota
     install_ota(
         records,

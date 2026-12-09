@@ -1,7 +1,7 @@
 """Rescue-mode payload integration for Hybrid full-image initramfs builds.
 
 Installs:
-- Rescue-only SSH setup (pubkey auth + default root password 000000; normal boot stays locked)
+- Rescue-only SSH + SFTP setup (pubkey auth + default root password 000000 + /usr/libexec/sftp-server; normal boot stays locked)
 - Rescue Wi-Fi & USB Ethernet loader/watcher + optional lower-port USB NCM gadget
 - Interactive static ARM64 Wi-Fi selection & login TUI (/bin/spx-wifi-tui, /bin/wifi-tui)
 - start-android / continue-android command and PID 1 Wi-Fi/USB ownership handoff
@@ -16,6 +16,8 @@ from kernel_baseline import ROOT
 
 RESCUE_DIR = ROOT / 'probe/rescue'
 WIFI_TUI_SRC = RESCUE_DIR / 'spx-wifi-tui.c'
+SFTP_SERVER_SRC = RESCUE_DIR / 'spx-sftp-server.c'
+SFTP_SERVER_TARGET = 'usr/libexec/sftp-server'
 
 RESCUE_SCRIPTS = (
     'spx-rescue-ssh',
@@ -62,15 +64,15 @@ NEW_RESCUE_BLOCK = (
 )
 
 
-def build_wifi_tui_bytes(cross_compile='aarch64-linux-gnu-'):
-    """Compile probe/rescue/spx-wifi-tui.c as a static ARM64 ELF binary."""
+def _build_static_arm64_c(src_path, bin_name, cross_compile='aarch64-linux-gnu-'):
+    """Compile a standalone C source under probe/rescue as a static ARM64 ELF binary."""
     cc = f'{cross_compile}gcc'
     strip = f'{cross_compile}strip'
-    with tempfile.TemporaryDirectory(prefix='spx-wifi-tui-build-') as tmp:
-        out_bin = Path(tmp) / 'spx-wifi-tui'
+    with tempfile.TemporaryDirectory(prefix=f'{bin_name}-build-') as tmp:
+        out_bin = Path(tmp) / bin_name
         subprocess.run(
             [cc, '-static', '-Os', '-Wall', '-Wextra', '-Werror',
-             str(WIFI_TUI_SRC), '-o', str(out_bin)],
+             str(src_path), '-o', str(out_bin)],
             check=True,
         )
         if shutil.which(strip):
@@ -78,9 +80,19 @@ def build_wifi_tui_bytes(cross_compile='aarch64-linux-gnu-'):
         data = out_bin.read_bytes()
     require(
         data[:6] == b'\x7fELF\x02\x01' and int.from_bytes(data[18:20], 'little') == 183,
-        'Compiled spx-wifi-tui is not an ARM64 ELF binary',
+        f'Compiled {bin_name} is not an ARM64 ELF binary',
     )
     return data
+
+
+def build_wifi_tui_bytes(cross_compile='aarch64-linux-gnu-'):
+    """Compile probe/rescue/spx-wifi-tui.c as a static ARM64 ELF binary."""
+    return _build_static_arm64_c(WIFI_TUI_SRC, 'spx-wifi-tui', cross_compile=cross_compile)
+
+
+def build_sftp_server_bytes(cross_compile='aarch64-linux-gnu-'):
+    """Compile probe/rescue/spx-sftp-server.c as a static ARM64 ELF binary."""
+    return _build_static_arm64_c(SFTP_SERVER_SRC, 'sftp-server', cross_compile=cross_compile)
 
 
 def patch_init_for_rescue(init_bytes):
@@ -106,8 +118,8 @@ def patch_init_for_rescue(init_bytes):
     return init
 
 
-def install(records, bodies, new_record, compiled_wifi_tui=None):
-    """Install rescue SSH, Wi-Fi TUI, USB NIC loader and Android handoff helpers."""
+def install(records, bodies, new_record, compiled_wifi_tui=None, compiled_sftp_server=None):
+    """Install rescue SSH/SFTP, Wi-Fi TUI, USB NIC loader and Android handoff helpers."""
     if compiled_wifi_tui is None:
         compiled_wifi_tui = build_wifi_tui_bytes()
     else:
@@ -117,8 +129,19 @@ def install(records, bodies, new_record, compiled_wifi_tui=None):
             'Provided spx-wifi-tui is not an ARM64 ELF binary',
         )
 
+    if compiled_sftp_server is None:
+        compiled_sftp_server = build_sftp_server_bytes()
+    else:
+        require(
+            compiled_sftp_server[:6] == b'\x7fELF\x02\x01'
+            and int.from_bytes(compiled_sftp_server[18:20], 'little') == 183,
+            'Provided sftp-server is not an ARM64 ELF binary',
+        )
+
     bodies['bin/spx-wifi-tui'] = compiled_wifi_tui
     records['bin/spx-wifi-tui'] = new_record(0o100755)
+    bodies[SFTP_SERVER_TARGET] = compiled_sftp_server
+    records[SFTP_SERVER_TARGET] = new_record(0o100755)
 
     for name in RESCUE_SCRIPTS:
         script = (RESCUE_DIR / name).read_bytes().replace(b'\r\n', b'\n')
@@ -138,6 +161,7 @@ def install(records, bodies, new_record, compiled_wifi_tui=None):
     return {
         'rescue_ssh_default_password': '000000',
         'rescue_ssh_pubkey_enabled': True,
+        'rescue_sftp_server': SFTP_SERVER_TARGET,
         'rescue_stops_before_android': True,
         'rescue_wifi_tui': 'bin/spx-wifi-tui',
         'rescue_continue_command': 'bin/start-android',

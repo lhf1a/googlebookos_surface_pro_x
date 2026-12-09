@@ -453,12 +453,75 @@ touch "$TEST_CONNECTED"
             self.assertIn('set_network 0 psk "SecretPass123"', log)
             self.assertIn('udhcpc:-i wlan0', log)
 
-            # 3. --status reports both Wi-Fi and USB Ethernet IPs.
+            # 3. --status reports Wi-Fi, USB Ethernet IPs, and SFTP readiness.
+            sftp_stub = bin_dir / 'sftp-server'
+            make_exec(sftp_stub, 'exit 0')
             r_st = subprocess.run(['qemu-aarch64', str(tui), '--status'],
-                                  env=env, capture_output=True, text=True)
+                                  env=dict(env, SPX_SFTP_SERVER=str(sftp_stub)),
+                                  capture_output=True, text=True)
             self.assertEqual(r_st.returncode, 0, r_st.stderr)
             self.assertIn('wifi_iface=wlan0 state=COMPLETED ssid=Office WiFi ip=192.168.10.42', r_st.stdout)
             self.assertIn('usb_iface=eth0 ip=192.168.50.9', r_st.stdout)
+            self.assertIn('sftp=ready', r_st.stdout)
+
+            r_st_no_sftp = subprocess.run(['qemu-aarch64', str(tui), '--status'],
+                                          env=dict(env, SPX_SFTP_SERVER=str(root / 'missing-sftp')),
+                                          capture_output=True, text=True)
+            self.assertEqual(r_st_no_sftp.returncode, 0, r_st_no_sftp.stderr)
+            self.assertIn('sftp=unavailable', r_st_no_sftp.stdout)
+
+    def test_compiled_arm64_sftp_server_end_to_end(self):
+        """Compile static ARM64 spx-sftp-server and exercise it with real OpenSSH sftp via qemu-aarch64."""
+        if not shutil.which('aarch64-linux-gnu-gcc') or not shutil.which('qemu-aarch64') or not shutil.which('sftp'):
+            self.skipTest('aarch64-linux-gnu-gcc, qemu-aarch64, or sftp unavailable')
+
+        elf = full_image_rescue.build_sftp_server_bytes()
+        with tempfile.TemporaryDirectory(prefix='spx-sftp-e2e-') as td:
+            root = Path(td)
+            srv = root / 'sftp-server'
+            srv.write_bytes(elf)
+            srv.chmod(0o755)
+
+            wrapper = root / 'run-sftp.sh'
+            make_exec(wrapper, f'exec qemu-aarch64 "{srv}" "$@"')
+
+            work = root / 'work'
+            dl = root / 'dl'
+            work.mkdir()
+            dl.mkdir()
+            payload = os.urandom(300 * 1024 + 137)
+            src_bin = root / 'payload.bin'
+            src_bin.write_bytes(payload)
+            src_txt = root / 'note.txt'
+            src_txt.write_text('spx rescue sftp check\n')
+
+            batch = (
+                f'cd {work}\n'
+                f'pwd\n'
+                f'put {src_bin} uploaded.bin\n'
+                f'put {src_txt} note.txt\n'
+                f'ls -la\n'
+                f'mkdir sub\n'
+                f'rename note.txt sub/renamed.txt\n'
+                f'ln -s renamed.txt sub/link.txt\n'
+                f'chmod 755 sub/renamed.txt\n'
+                f'df\n'
+                f'get uploaded.bin {dl / "downloaded.bin"}\n'
+                f'get sub/link.txt {dl / "from-link.txt"}\n'
+                f'rm sub/link.txt\n'
+                f'rm sub/renamed.txt\n'
+                f'rmdir sub\n'
+            )
+            res = subprocess.run(
+                ['sftp', '-b', '-', '-D', str(wrapper)],
+                input=batch,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertEqual((dl / 'downloaded.bin').read_bytes(), payload)
+            self.assertEqual((dl / 'from-link.txt').read_text(), 'spx rescue sftp check\n')
+            self.assertFalse((work / 'sub').exists())
 
     def test_compiled_arm64_wifi_tui_no_pbkdf2_and_no_sae_fallback(self):
         """Verify PBKDF2-HMAC-SHA1 64-hex PSK derivation & fallback when wpa_supplicant lacks PBKDF2/SAE."""
@@ -630,10 +693,19 @@ class RescueInitPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(bodies['etc/shadow'], b'root:!:0:0:99999:7:::\n')
 
         # Rescue install (idempotent!)
-        meta = full_image_rescue.install(records, bodies, full_image.new_record, compiled_wifi_tui=fake_elf)
+        meta = full_image_rescue.install(
+            records, bodies, full_image.new_record,
+            compiled_wifi_tui=fake_elf,
+            compiled_sftp_server=fake_elf,
+        )
         self.assertEqual(meta['rescue_ssh_default_password'], '000000')
+        self.assertEqual(meta['rescue_sftp_server'], 'usr/libexec/sftp-server')
         before_second = dict(bodies)
-        full_image_rescue.install(records, bodies, full_image.new_record, compiled_wifi_tui=fake_elf)
+        full_image_rescue.install(
+            records, bodies, full_image.new_record,
+            compiled_wifi_tui=fake_elf,
+            compiled_sftp_server=fake_elf,
+        )
         self.assertEqual(bodies, before_second)
 
         # Pack and pass through disk_image.storage_payload (typec_early_handoff + optimize_boot_init + optional_boot_failures)!
@@ -663,7 +735,8 @@ class RescueInitPipelineIntegrationTests(unittest.TestCase):
         self.assertLess(final_init.index(b'mount -t erofs -o ro /dev/mapper/system_a /newroot'), final_init.index(b'exec native-handoff /newroot'))
         # Normal boot shadow remains locked in the final initramfs!
         self.assertEqual(after['etc/shadow'][1], b'root:!:0:0:99999:7:::\n')
-        for req in ('bin/spx-wifi-tui', 'bin/wifi-tui', 'bin/start-android', 'bin/continue-android',
+        for req in ('bin/spx-wifi-tui', 'bin/wifi-tui', 'usr/libexec/sftp-server',
+                    'bin/start-android', 'bin/continue-android',
                     'bin/spx-rescue-ssh', 'bin/spx-rescue-net', 'bin/spx-rescue-usb-gadget',
                     'bin/spx-rescue-session', 'bin/spx-rescue-shell', 'bin/spx-rescue-handoff'):
             self.assertIn(req, after)

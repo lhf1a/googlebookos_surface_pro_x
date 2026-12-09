@@ -21,8 +21,8 @@ echo " Surface Pro X Rescue Mode (Stopped before Android startup)"
 echo "================================================================"
 
 if /bin/spx-rescue-ssh start >> "$LOGS_DIR/rescue-ssh-init.txt" 2>&1; then
-    echo " SSH: enabled on port 22 (user: root | default pass: 000000 | pubkey enabled)"
-    echo "      Place SSH public keys in /root/.ssh/authorized_keys or /media/esp/rescue/authorized_keys"
+    echo " SSH/SFTP: enabled on port 22 (user: root | default pass: 000000 | pubkey + SFTP enabled)"
+    echo "           Place SSH public keys in /root/.ssh/authorized_keys or /media/esp/rescue/authorized_keys"
 else
     echo " SSH: failed to start (see /logs/rescue-ssh-init.txt and /logs/rescue-ssh.txt)"
 fi
