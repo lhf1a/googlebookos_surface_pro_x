@@ -4,6 +4,23 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.0.2 (2026-12-09)
+
+- **Internal eDP `no-hpd` Fix & Link-Check Hardening (`0020-spx-edp-2.7g-and-panel-timing.patch`, `scripts/prepare-spx-edp-dtb.py`, `patches/spx-dp-s2idle.patch`)**:
+  - Adds `no-hpd;` alongside `hpd-absent-delay-ms = <200>;` and `link-frequencies = /bits/ 64 <2700000000>;` on `aux-bus/panel` in both SQ2 (`android-el2.dtb`) and SQ1 (`android-sq1.dtb`) normal & rescue DTBs. Fixes Surface Pro X units whose eDP HPD signal stays low during Linux `panel-edp` probe (which previously caused `Prepare timeout after 5 tries (-110)`, 5× power-cycle flicker, a powered-off black screen, `No display modes`, and endless DPU `vblank timeout`).
+  - Hardens `msm_dp_aux_is_link_connected()` in `drivers/gpu/drm/msm/dp/dp_aux.c` (synced across both `kernel` and `external/edp-618`) to treat `aux->is_edp` as physically attached so internal eDP AUX resets and link-training retries never abort early when HPD is low.
+- **Built-In Static ARM64 SFTP v3 Server for Rescue Mode & `wifi-tui` (`probe/rescue/spx-sftp-server.c`, `probe/rescue/spx-wifi-tui.c`, `scripts/full_image_rescue.py`)**:
+  - Adds a self-contained, zero-dependency static ARM64 SFTP v3 server (supporting standard file/directory/symlink/stat/chmod operations plus OpenSSH extensions `posix-rename`, `hardlink`, `fsync`, `statvfs`/`fstatvfs`, and `limits`) installed to `/usr/libexec/sftp-server` in the initramfs so Dropbear SSH supports SFTP and modern SFTP-mode `scp` out of the box in Rescue mode (and normal SSH when enabled).
+  - Updates `wifi-tui` (`spx-wifi-tui`), `spx-rescue-ssh`, and `spx-rescue-session` to detect `/usr/libexec/sftp-server` and display `SSH/SFTP` connection & readiness status (`sftp=ready`).
+- **SQ2 Speaker Dropout Fix & Speaker-Only Dynamics Compression (`scripts/prepare-sq2-primary-audio.py`, `probe/audio/DefaultDynamics.java`, `probe/audio/spx-speaker-dynamics.rc`)**:
+  - Routes physical primary speaker playback through the donor's synchronous ALSA start/transfer path (eliminating silent 480-frame drops/underruns under the buffered emulator timer while keeping original microphone capture timing).
+  - Enables Android `DynamicsProcessing` compression only on sessions routed exclusively to the built-in speakers (yielding to explicit equalizers, preserving AudioFlinger mixer volume ownership across effect rebuilds, and keeping `0 dB` RX7/RX8 hardware gains).
+- **AppCast Cross-Display Compat Mode Override (`probe/test2/spx-display-compat-boot`)**:
+  - Enables Android 17's `OVERRIDE_ENABLE_DISPLAY_COMPAT_MODE` (`552173546`) once per userdata for `com.google.ambient.streaming` (when installed and not in rescue mode, respecting subsequent user resets) so dragging `AppCastActivity` between the `300dpi` internal screen and an external display with different logical density no longer recreates the activity or tears down the active stream.
+- **Verification & Upgrade Policy**: Hardware-verified on **SQ2** across eDP `no-hpd` boot (`Detected LGD LP129WT112684 (0x0555)` in `226 ms`, `2880x1920@60Hz`, `rate = 270000`, `bw_code = 10`, zero `Prepare timeout`/`vblank timeout`) + sleep/wake cycles, live Dropbear `sftp` / SFTP-mode `scp` (`26.5 MB/s`) + `wifi-tui --status` (`sftp=ready`), 10m15s zero-underrun synchronous speaker playback & `<0.02 dB` volume stability on effect rebuild, and live dual-display (`300dpi <-> 223dpi`) AppCast drag; host `qemu-aarch64` OpenSSH `sftp -D` end-to-end tests and all unit tests pass (SQ1 re-verification and multi-hour overnight standby remain to be observed). The ESP OTA package (`*-ota-esp-v1.0.2.tar.gz`) targets `v1.0.0` / `v1.0.1` (`286.R2` `super`); devices on pre-`v1.0.0` bases should upgrade using the full disk image (`*-generic-v1.0.2.img.gz`).
+
+---
+
 ## v1.0.1 (2026-12-02)
 
 - **eDP 2.7 Gbps Link Rate Cap & LGD0555 Panel Timing Hardening (`0020-spx-edp-2.7g-and-panel-timing.patch`, `scripts/prepare-spx-edp-dtb.py`)**: Caps the internal SC8180X eDP controller (`mdss_edp` `port@1/endpoint`) to 4-lane HBR 2.7 Gbps (`link-frequencies = /bits/ 64 <2700000000>`, sufficient for `2880x1920@60Hz` 24bpp at `355.5 MHz` pixel clock = `8.532 Gbps <= 8.64 Gbps`), adds `hpd-absent-delay-ms = <200>` fallback to `edp_panel` in both SQ2 (`android-el2.dtb`) and SQ1 (`android-sq1.dtb`) DTBs, and relaxes `LGD 0x0555` (`LP129WT112684`) panel timings in `drivers/gpu/drm/panel/panel-edp.c` from `delay_200_500_e50` to `delay_200_500_e200_d200` to mitigate HBR2 5.4 Gbps link-training flicker/black-screen issues across panel/unit variations.

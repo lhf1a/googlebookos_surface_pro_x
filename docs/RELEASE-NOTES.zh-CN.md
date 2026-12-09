@@ -4,6 +4,23 @@
 
 ---
 
+## v1.0.2 (2026-12-09)
+
+- **修复部分机型内置 eDP HPD 超时闪屏/黑屏并加固链路判定（`0020-spx-edp-2.7g-and-panel-timing.patch`、`scripts/prepare-spx-edp-dtb.py`、`patches/spx-dp-s2idle.patch`）**：
+  - 在 SQ2（`android-el2.dtb`）与 SQ1（`android-sq1.dtb`）正常及救援 DTB 的 `aux-bus/panel` 节点加入 `no-hpd;`（配合既有 `hpd-absent-delay-ms = <200>;` 与 `link-frequencies = /bits/ 64 <2700000000>;`）。彻底解决部分 Surface Pro X 机器在 Linux `panel-edp` 探测阶段因 HPD 引脚保持低电平触发 `Prepare timeout after 5 tries (-110)`，进而连续开关面板供电 5 次导致闪屏后断电黑屏、`No display modes` 及 DPU `vblank timeout` 的故障。
+  - 在 `drivers/gpu/drm/msm/dp/dp_aux.c`（同步覆盖 `kernel` 与 `external/edp-618` 双树）的 `msm_dp_aux_is_link_connected()` 中对 `aux->is_edp` 直接视为已连接，避免内置屏在 HPD=0 时跳过 AUX reset 或提前中止链路训练重试。
+- **为 Rescue 模式与 `wifi-tui` 新增内置静态 ARM64 SFTP v3 服务端（`probe/rescue/spx-sftp-server.c`、`probe/rescue/spx-wifi-tui.c`、`scripts/full_image_rescue.py`）**：
+  - 新增零外部依赖的静态 ARM64 SFTP v3 服务端并打包至 initramfs 的 `/usr/libexec/sftp-server`，完整支持常规文件/目录/软链接/属性操作及 OpenSSH 扩展（`posix-rename`、`hardlink`、`fsync`、`statvfs`/`fstatvfs`、`limits`），使 Dropbear SSH 在 Rescue 模式（以及正常开机启用 SSH 时）开箱支持 SFTP 客户端与现代默认 SFTP 模式的 `scp`。
+  - 更新 `wifi-tui`（`spx-wifi-tui`）、`spx-rescue-ssh` 与 `spx-rescue-session`，自动检测 `/usr/libexec/sftp-server` 并展示 `SSH/SFTP` 连接提示与就绪状态（`sftp=ready`）。
+- **修复 SQ2 扬声器播放断流并启用仅限扬声器的动态压缩（`scripts/prepare-sq2-primary-audio.py`、`probe/audio/DefaultDynamics.java`、`probe/audio/spx-speaker-dynamics.rc`）**：
+  - 将物理主播放通路切换至同步 ALSA start/transfer 路径，消除缓冲定时器轻微延迟导致的 480-frame 静音丢帧与 ALSA underrun（保持麦克风采集时序不变）。
+  - 仅为独占路由至内置扬声器的音频会话启用 Android `DynamicsProcessing` 动态压缩（让位给显式均衡器、保持 AudioFlinger 混音音量控制权避免重建音效时音量突跳、维持 RX7/RX8 `0 dB` 硬件增益）。
+- **为 AppCast 启用跨屏显示兼容模式覆写（`probe/test2/spx-display-compat-boot`）**：
+  - 在非救援模式下为已安装的 `com.google.ambient.streaming` 每套 userdata 一次性启用 Android 17 的 `OVERRIDE_ENABLE_DISPLAY_COMPAT_MODE`（`552173546`，尊重用户后续手动重置），避免在 `300dpi` 内置屏与不同逻辑密度的外接屏间拖动 `AppCastActivity` 时因 Activity 重建而断开投屏流。
+- **实测范围与升级说明**：已在 **SQ2** 实机验证带 `no-hpd` 的新版 DTB 启动（`226 ms` 一次识别 `LGD LP129WT112684 (0x0555)`、`2880x1920@60Hz`、`rate = 270000`、`bw_code = 10`、零 `Prepare timeout`/`vblank timeout`）与多次息屏/亮屏切换、Dropbear `sftp` 与默认 SFTP 模式 `scp`（`26.5 MB/s` 字节校验一致）及 `wifi-tui --status`（`sftp=ready`）、10 分 15 秒零 underrun 同步扬声器播放与 `<0.02 dB` 音效重建音量稳定度，以及双屏（`300dpi <-> 223dpi`）AppCast 跨屏拖动；主机端 `qemu-aarch64` + OpenSSH `sftp -D` 端到端测试及全部单元测试通过（SQ1 复测与整夜长时待机仍待后续观察）。本版本 ESP OTA 升级包（`*-ota-esp-v1.0.2.tar.gz`）适用于 `v1.0.0` / `v1.0.1`（`286.R2` `super`）；`v1.0.0` 之前历史版本请使用完整镜像（`*-generic-v1.0.2.img.gz`）全量升级。
+
+---
+
 ## v1.0.1 (2026-12-02)
 
 - **锁定内置 eDP 2.7 Gbps 链路速率与放宽 LGD0555 面板时序（`0020-spx-edp-2.7g-and-panel-timing.patch`、`scripts/prepare-spx-edp-dtb.py`）**：为 SQ2（`android-el2.dtb`）与 SQ1（`android-sq1.dtb`）DTB 的 `mdss_edp`（`port@1/endpoint`）写入 `link-frequencies = /bits/ 64 <2700000000>`，将内置屏链路锁定在 4-lane HBR 2.7 Gbps（满足 `2880x1920@60Hz` 24bpp、`355.5 MHz` 像素时钟所需 `8.532 Gbps <= 8.64 Gbps`），为 `edp_panel` 增加兜底 `hpd-absent-delay-ms = <200>`，并将 `drivers/gpu/drm/panel/panel-edp.c` 中 `LGD 0x0555`（`LP129WT112684`）延时由 `delay_200_500_e50` 放宽为 `delay_200_500_e200_d200`，以规避部分机器在 HBR2 5.4 Gbps 下链路训练闪屏/黑屏问题。
