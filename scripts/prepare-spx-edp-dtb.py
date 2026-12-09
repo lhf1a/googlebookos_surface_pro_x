@@ -7,9 +7,9 @@ The native 2880x1920@60 panel mode (355.50 MHz @ 24 bpp = 8.532 Gbps) fits
 within 4 lanes of HBR (2.7 Gbps = 8.64 Gbps effective) with better signal
 margin and reliable post-reset HPD recovery.
 
-Also adds `hpd-absent-delay-ms = <200>` on `aux-bus/panel` (`edp-panel`) so
-conservative fallback timings for unrecognized/replacement panels still wait
-200 ms for HPD stabilization.
+Also adds `no-hpd` and `hpd-absent-delay-ms = <200>` on `aux-bus/panel`
+(`edp-panel`) so panels whose HPD line stays low in Linux wait a fixed 200 ms
+instead of timing out 5 times and powering the panel off.
 """
 import argparse
 import importlib.util
@@ -60,22 +60,33 @@ def prepare(data):
     if existing_link_freq is not None and existing_link_freq != expected_link_freq:
         raise ValueError(f"unexpected existing link-frequencies on {endpoint_path}")
 
+    existing_no_hpd = before.get((panel_path, "no-hpd"))
+    if existing_no_hpd is not None and existing_no_hpd != b"":
+        raise ValueError(f"unexpected existing no-hpd on {panel_path}")
+
     existing_hpd_delay = before.get((panel_path, "hpd-absent-delay-ms"))
     if existing_hpd_delay is not None and existing_hpd_delay != expected_hpd_delay:
         raise ValueError(f"unexpected existing hpd-absent-delay-ms on {panel_path}")
 
-    if existing_link_freq == expected_link_freq and existing_hpd_delay == expected_hpd_delay:
+    if (
+        existing_link_freq == expected_link_freq
+        and existing_no_hpd == b""
+        and existing_hpd_delay == expected_hpd_delay
+    ):
         return data
 
     fdt.resize(len(data) + 512)
     if existing_link_freq is None:
         fdt.setprop(fdt.path_offset(endpoint_path), "link-frequencies", expected_link_freq)
+    if existing_no_hpd is None:
+        fdt.setprop(fdt.path_offset(panel_path), "no-hpd", b"")
     if existing_hpd_delay is None:
         fdt.setprop(fdt.path_offset(panel_path), "hpd-absent-delay-ms", expected_hpd_delay)
     fdt.pack()
 
     expected = dict(before)
     expected[endpoint_path, "link-frequencies"] = expected_link_freq
+    expected[panel_path, "no-hpd"] = b""
     expected[panel_path, "hpd-absent-delay-ms"] = expected_hpd_delay
     assert dt.properties(fdt) == expected
     original = libfdt.Fdt(data)

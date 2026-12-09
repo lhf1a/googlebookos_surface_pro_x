@@ -10,28 +10,30 @@ effective). Without `link-frequencies` on `mdss_edp` port@1/endpoint,
 which has much tighter signal margin and is prone to link-training flicker
 or post-reset HPD failures on some units.
 
-Cap the internal eDP endpoint at 2.7 Gbps, add a fallback
-`hpd-absent-delay-ms = <200>` on `edp_panel` so unknown/replacement panels
-also get a safe HPD settle wait, and relax the `LGD 0x0555`
-(`LP129WT112684`) `panel-edp` timing entry from `delay_200_500_e50` to
+Cap the internal eDP endpoint at 2.7 Gbps, mark `edp_panel` with `no-hpd`
+plus `hpd-absent-delay-ms = <200>` (avoiding fatal `Prepare timeout after 5
+tries` on units whose eDP HPD pin stays low in Linux while keeping a fixed
+200 ms panel settle wait), and relax the `LGD 0x0555` (`LP129WT112684`)
+`panel-edp` timing entry from `delay_200_500_e50` to
 `delay_200_500_e200_d200`.
 ---
- arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts | 2 ++
+ arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts | 3 +++
  drivers/gpu/drm/panel/panel-edp.c                  | 2 +-
- 2 files changed, 3 insertions(+), 1 deletion(-)
+ 2 files changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts b/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
 --- a/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
 +++ b/arch/arm64/boot/dts/qcom/sc8180x-surface-pro-x.dts
-@@ -980,6 +980,7 @@
+@@ -980,6 +980,8 @@
  	aux-bus {
  		edp_panel: panel {
  			compatible = "edp-panel";
++			no-hpd;
 +			hpd-absent-delay-ms = <200>;
  
  			enable-gpios = <&tlmm 130 GPIO_ACTIVE_HIGH>;
  
-@@ -1004,6 +1005,7 @@
+@@ -1004,6 +1006,7 @@
  
  &mdss_edp_out {
  	remote-endpoint = <&edp_panel_in>;

@@ -108,6 +108,7 @@ class SpxEdpDtbTests(unittest.TestCase):
             props_after[ep_path, "link-frequencies"],
             struct.pack(">Q", 2_700_000_000),
         )
+        self.assertEqual(props_after[panel_path, "no-hpd"], b"")
         self.assertEqual(
             props_after[panel_path, "hpd-absent-delay-ms"],
             struct.pack(">I", 200),
@@ -125,6 +126,8 @@ class SpxEdpDtbTests(unittest.TestCase):
             edp_dt.prepare(compile_dts(fixture(panel_compat="other,panel")))
         with self.assertRaisesRegex(ValueError, "existing link-frequencies"):
             edp_dt.prepare(compile_dts(fixture(endpoint_extra="link-frequencies = /bits/ 64 <5400000000>;")))
+        with self.assertRaisesRegex(ValueError, "existing no-hpd"):
+            edp_dt.prepare(compile_dts(fixture(panel_extra="no-hpd = <1>;")))
         with self.assertRaisesRegex(ValueError, "existing hpd-absent-delay-ms"):
             edp_dt.prepare(compile_dts(fixture(panel_extra="hpd-absent-delay-ms = <100>;")))
 
@@ -135,6 +138,7 @@ class SpxEdpDtbTests(unittest.TestCase):
     def test_kernel_patch_content_matches_expected_settings(self):
         patch_text = PATCH_0020.read_text(encoding="utf-8")
         self.assertIn("link-frequencies = /bits/ 64 <2700000000>;", patch_text)
+        self.assertIn("no-hpd;", patch_text)
         self.assertIn("hpd-absent-delay-ms = <200>;", patch_text)
         self.assertIn(
             '-	EDP_PANEL_ENTRY(\'L\', \'G\', \'D\', 0x0555, &delay_200_500_e50, "LP129WT112684"),',
@@ -153,6 +157,7 @@ class SpxEdpDtbTests(unittest.TestCase):
         ep_path = "/soc@0/display-subsystem@ae00000/displayport-controller@ae9a000/ports/port@1/endpoint"
         panel_path = "/soc@0/display-subsystem@ae00000/displayport-controller@ae9a000/aux-bus/panel"
         self.assertEqual(props[ep_path, "link-frequencies"], struct.pack(">Q", 2_700_000_000))
+        self.assertEqual(props[panel_path, "no-hpd"], b"")
         self.assertEqual(props[panel_path, "hpd-absent-delay-ms"], struct.pack(">I", 200))
         self.assertEqual(edp_dt.prepare(after), after)
 
@@ -180,6 +185,7 @@ class SpxEdpDtbTests(unittest.TestCase):
                 panel_src,
             )
             self.assertIn("link-frequencies = /bits/ 64 <2700000000>;", dts_src)
+            self.assertIn("no-hpd;", dts_src)
             self.assertIn("hpd-absent-delay-ms = <200>;", dts_src)
 
 

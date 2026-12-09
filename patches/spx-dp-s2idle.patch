@@ -81,10 +81,14 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_aux.c b/drivers/gpu/drm/msm/dp/dp_aux.c
  	aux->retry_cnt = 0;
  	aux->initted = true;
  
-@@ -672,6 +682,10 @@
+@@ -672,6 +682,14 @@
  		container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
  	u32 status;
  
++	/* Internal eDP panels are always physically attached; don't rely on HPD pin state. */
++	if (aux->is_edp)
++		return 1;
++
 +	/* External HPD bridges leave HPD_CTRL disabled; use HPD xfer state instead. */
 +	if (!(msm_dp_read_aux(aux, REG_DP_DP_HPD_CTRL) & DP_DP_HPD_CTRL_HPD_EN))
 +		return aux->enable_xfers ? 1 : 0;

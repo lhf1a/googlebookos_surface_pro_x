@@ -106,11 +106,12 @@ class DpS2idleFixes(unittest.TestCase):
         self.assertEqual(text.count("dpu_kms_setup_dp_phy_intf_sel("), 3)
         # dp_debug.c fix: initialize debug->connector to prevent debugfs NULL dereference
         self.assertIn("debug->connector = connector;", text)
-        # dp_aux.c fixes: reftimer enable, AUX reset on init/reconfig, external-HPD link check
+        # dp_aux.c fixes: reftimer enable, AUX reset on init/reconfig, eDP + external-HPD link check
         for snippet in (
             "msm_dp_write_aux(aux, REG_DP_AUX_TRANS_CTRL, 0);",
             "reftimer |= DP_DP_HPD_REFTIMER_ENABLE;",
             "msm_dp_aux_reset(aux);",
+            "if (aux->is_edp)",
             "if (!(msm_dp_read_aux(aux, REG_DP_DP_HPD_CTRL) & DP_DP_HPD_CTRL_HPD_EN))",
             "return aux->enable_xfers ? 1 : 0;",
             "mutex_lock(&aux->mutex);",
