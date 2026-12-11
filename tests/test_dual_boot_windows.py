@@ -55,8 +55,16 @@ class WindowsDualBootScripts(unittest.TestCase):
             '/EFI/SQ2Res/start.efi',
             'SPX-IMAGE.txt',
             'UTF8Encoding]::new($false)',
+            'CopyPartitionsToDiskUnallocated',
+            'Refusing unallocated write for ',
+            'lastErr != 21',
         ):
             self.assertIn(token, text)
+        self.assertLess(
+            text.index('[SpxDualBootNative]::CopyPartitionsToDiskUnallocated('),
+            text.index('[SpxDualBootNative]::SetDriveLayout($DiskNumber, $layout)'),
+            'SameDisk install must stream into verified unallocated space before creating GPT entries',
+        )
 
 
 if __name__ == '__main__':

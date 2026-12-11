@@ -116,6 +116,7 @@ public sealed class SpxPartitionCopyTarget
     public string Name;
     public long SourceOffsetBytes;
     public long CopyBytes;
+    public long TargetOffsetBytes;
     public string TargetDevicePath;
 }
 
@@ -327,10 +328,18 @@ public static class SpxDualBootNative
     private static SafeFileHandle OpenDevice(string path, bool write)
     {
         uint access = write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
-        SafeFileHandle h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-        if (h.IsInvalid)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to open device: " + path);
-        return h;
+        int lastErr = 0;
+        for (int attempt = 0; attempt < 25; attempt++)
+        {
+            SafeFileHandle h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (!h.IsInvalid)
+                return h;
+            lastErr = Marshal.GetLastWin32Error();
+            if (lastErr != 2 && lastErr != 3 && lastErr != 5 && lastErr != 21 && lastErr != 32)
+                break;
+            System.Threading.Thread.Sleep(200);
+        }
+        throw new Win32Exception(lastErr, "Failed to open device: " + path);
     }
 
     private static void TryControl(SafeFileHandle handle, uint code, bool throwOnError, string name)
@@ -466,6 +475,99 @@ public static class SpxDualBootNative
             if (!DeviceIoControl(h, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, buf, buf.Length, null, 0, out returned, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "IOCTL_DISK_SET_DRIVE_LAYOUT_EX failed on disk " + diskNumber);
             TryControl(h, IOCTL_DISK_UPDATE_PROPERTIES, false, "IOCTL_DISK_UPDATE_PROPERTIES");
+        }
+    }
+
+    public static void CopyPartitionsToDiskUnallocated(string imagePath, int diskNumber, SpxPartitionCopyTarget[] targets, Action<string, long, long> onProgress)
+    {
+        if (targets == null || targets.Length == 0) return;
+
+        SpxDriveLayout layout = GetDriveLayout(diskNumber);
+        long usableEnd = checked(layout.StartingUsableOffset + layout.UsableLength);
+        for (int i = 0; i < targets.Length; i++)
+        {
+            SpxPartitionCopyTarget t = targets[i];
+            if (t.CopyBytes <= 0)
+                throw new InvalidOperationException("Invalid copy length for partition " + t.Name);
+            if ((t.TargetOffsetBytes % 512) != 0 || (t.CopyBytes % 512) != 0)
+                throw new InvalidOperationException("Unaligned unallocated write target for partition " + t.Name);
+            long tEnd = checked(t.TargetOffsetBytes + t.CopyBytes);
+            if (t.TargetOffsetBytes < layout.StartingUsableOffset || tEnd > usableEnd)
+                throw new InvalidOperationException("Target range out of usable GPT bounds for partition " + t.Name);
+
+            for (int e = 0; e < layout.Partitions.Count; e++)
+            {
+                SpxDiskPartitionEntry existing = layout.Partitions[e];
+                if (existing.PartitionLength <= 0) continue;
+                long eStart = existing.StartingOffset;
+                long eEnd = checked(existing.StartingOffset + existing.PartitionLength);
+                if (t.TargetOffsetBytes < eEnd && tEnd > eStart)
+                    throw new InvalidOperationException("Refusing unallocated write for " + t.Name + ": overlaps existing partition " + existing.PartitionNumber);
+            }
+            for (int j = i + 1; j < targets.Length; j++)
+            {
+                SpxPartitionCopyTarget other = targets[j];
+                long oEnd = checked(other.TargetOffsetBytes + other.CopyBytes);
+                if (t.TargetOffsetBytes < oEnd && tEnd > other.TargetOffsetBytes)
+                    throw new InvalidOperationException("Planned write targets overlap: " + t.Name + " and " + other.Name);
+            }
+        }
+
+        Array.Sort(targets, delegate(SpxPartitionCopyTarget a, SpxPartitionCopyTarget b)
+        {
+            return a.SourceOffsetBytes.CompareTo(b.SourceOffsetBytes);
+        });
+
+        bool isGz = IsGzipFile(imagePath);
+        byte[] buffer = new byte[4 * 1024 * 1024];
+        string diskPath = "\\\\.\\PhysicalDrive" + diskNumber;
+
+        using (FileStream fs = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (Stream stream = isGz ? (Stream)new GZipStream(fs, CompressionMode.Decompress) : fs)
+        using (SafeFileHandle dev = OpenDevice(diskPath, true))
+        {
+            TryControl(dev, FSCTL_ALLOW_EXTENDED_DASD_IO, false, "FSCTL_ALLOW_EXTENDED_DASD_IO");
+            using (FileStream dst = new FileStream(dev, FileAccess.Write, buffer.Length, false))
+            {
+                long streamPos = 0;
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    SpxPartitionCopyTarget t = targets[i];
+                    if (t.SourceOffsetBytes < streamPos)
+                        throw new InvalidOperationException("Overlapping or unsorted source offset for " + t.Name);
+
+                    if (isGz)
+                    {
+                        if (t.SourceOffsetBytes > streamPos)
+                        {
+                            SkipExact(stream, t.SourceOffsetBytes - streamPos);
+                            streamPos = t.SourceOffsetBytes;
+                        }
+                    }
+                    else
+                    {
+                        stream.Seek(t.SourceOffsetBytes, SeekOrigin.Begin);
+                        streamPos = t.SourceOffsetBytes;
+                    }
+
+                    dst.Seek(t.TargetOffsetBytes, SeekOrigin.Begin);
+                    long left = t.CopyBytes;
+                    long written = 0;
+                    while (left > 0)
+                    {
+                        int want = (int)Math.Min(left, buffer.Length);
+                        int got = ReadExact(stream, buffer, 0, want);
+                        if (got != want)
+                            throw new EndOfStreamException("Short read from image while copying partition " + t.Name);
+                        dst.Write(buffer, 0, got);
+                        left -= got;
+                        written += got;
+                        streamPos += got;
+                        if (onProgress != null) onProgress(t.Name, written, t.CopyBytes);
+                    }
+                }
+                dst.Flush(true);
+            }
         }
     }
 
@@ -1345,6 +1447,38 @@ function Invoke-SameDiskInstall {
         return
     }
 
+    # Stream partition payloads into the verified unallocated gap on \\.\PhysicalDriveN
+    # BEFORE committing the new GPT entries. On Windows 11 ARM64, newly created non-Windows
+    # GPT partition handles (\?\GLOBALROOT\...\PartitionN) can fail raw writes with
+    # ERROR_NOT_READY ("The device is not ready."); writing unallocated sectors first avoids
+    # partmgr/volmgr PnP races and keeps GPT updates atomic if streaming is interrupted.
+    $copyTargets = New-Object System.Collections.Generic.List[SpxPartitionCopyTarget]
+    foreach ($np in $plan) {
+        $t = New-Object SpxPartitionCopyTarget
+        $t.Name = $np.Name
+        $t.SourceOffsetBytes = $np.SourceOffsetBytes
+        $t.CopyBytes = $np.SourceSizeBytes
+        $t.TargetOffsetBytes = $np.TargetOffsetBytes
+        $copyTargets.Add($t)
+    }
+
+    Write-Host 'Streaming Googlebook OS partitions into unallocated space...' -ForegroundColor Yellow
+    $script:CopyProgressState = @{
+        Name  = ''
+        Watch = [Diagnostics.Stopwatch]::StartNew()
+    }
+    [SpxDualBootNative]::CopyPartitionsToDiskUnallocated($ImageInfo.Path, $DiskNumber, $copyTargets.ToArray(), {
+        param($name, $done, $total)
+        if ($name -ne $script:CopyProgressState.Name -or $script:CopyProgressState.Watch.ElapsedMilliseconds -ge 1000 -or $done -eq $total) {
+            $script:CopyProgressState.Name = $name
+            $pct = if ($total -gt 0) { [int](($done * 100) / $total) } else { 100 }
+            Write-Progress -Activity 'Writing Googlebook OS Partitions' -Status "$name ($pct%)" -PercentComplete $pct
+            $script:CopyProgressState.Watch.Restart()
+        }
+    })
+    Write-Progress -Activity 'Writing Googlebook OS Partitions' -Completed
+
+    Write-Host 'Creating GPT partition entries...' -ForegroundColor Yellow
     foreach ($p in $layout.Partitions) { $p.RewritePartition = $false }
     foreach ($np in $plan) {
         $entry = New-Object SpxDiskPartitionEntry
@@ -1362,10 +1496,9 @@ function Invoke-SameDiskInstall {
 
     [SpxDualBootNative]::SetDriveLayout($DiskNumber, $layout)
     Update-Disk -Number $DiskNumber
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 2
 
     $createdLayout = [SpxDualBootNative]::GetDriveLayout($DiskNumber)
-    $copyTargets = New-Object System.Collections.Generic.List[SpxPartitionCopyTarget]
     $sq2PartNum = -1
     foreach ($np in $plan) {
         $matched = @($createdLayout.Partitions | Where-Object { $_.StartingOffset -eq $np.TargetOffsetBytes -and $_.PartitionLength -eq $np.TargetSizeBytes -and $_.Name -eq $np.Name })
@@ -1374,32 +1507,8 @@ function Invoke-SameDiskInstall {
         }
         $pNum = [int]$matched[0].PartitionNumber
         if ($np.Name -eq 'SQ2PROBE') { $sq2PartNum = $pNum }
-        $t = New-Object SpxPartitionCopyTarget
-        $t.Name = $np.Name
-        $t.SourceOffsetBytes = $np.SourceOffsetBytes
-        $t.CopyBytes = $np.SourceSizeBytes
-        $t.TargetDevicePath = "\\?\GLOBALROOT\Device\Harddisk${DiskNumber}\Partition${pNum}"
-        $copyTargets.Add($t)
     }
     if ($sq2PartNum -le 0) { throw 'Could not resolve SQ2PROBE partition number.' }
-
-    Write-Host 'Streaming Googlebook OS partitions from image...' -ForegroundColor Yellow
-    $script:CopyProgressState = @{
-        Name  = ''
-        Watch = [Diagnostics.Stopwatch]::StartNew()
-    }
-    [SpxDualBootNative]::CopyPartitionsFromImage($ImageInfo.Path, $copyTargets.ToArray(), {
-        param($name, $done, $total)
-        if ($name -ne $script:CopyProgressState.Name -or $script:CopyProgressState.Watch.ElapsedMilliseconds -ge 1000 -or $done -eq $total) {
-            $script:CopyProgressState.Name = $name
-            $pct = if ($total -gt 0) { [int](($done * 100) / $total) } else { 100 }
-            Write-Progress -Activity 'Writing Googlebook OS Partitions' -Status "$name ($pct%)" -PercentComplete $pct
-            $script:CopyProgressState.Watch.Restart()
-        }
-    })
-    Write-Progress -Activity 'Writing Googlebook OS Partitions' -Completed
-    Update-Disk -Number $DiskNumber
-    Start-Sleep -Milliseconds 500
 
     Invoke-ConfigureDualBoot -Sq2DiskNumber $DiskNumber -Sq2PartNumber $sq2PartNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $SelectedTimeout -SelectedEspMode $SelectedEspMode
     Write-Host ''
