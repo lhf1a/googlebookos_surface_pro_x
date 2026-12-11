@@ -4,6 +4,21 @@
 
 ---
 
+## v1.0.3-pre1 (2026-12-11) *（预发布版 — 仅推荐无 LTE / Wi-Fi 版 Surface Pro X 更新）*
+
+> **适用范围提示**：本预发布版**仅推荐无 LTE 的纯 Wi-Fi 版 Surface Pro X（Model 2010 / `Surface_Pro_X_2010`）**或遭遇 `v1.0.2` 早期启动卡死的设备测试更新；**已在 `v1.0.2` 正常运行的 LTE 机型无需升级**。
+
+- **兼容 Surface Pro X 纯 Wi-Fi 版（Model 2010 / `8180_CAS`）无 Modem MPSS 固件（`scripts/prepare-spx-wifi-mpss-fw.py`、`scripts/prepare-spx-wifi-mpss-efi.py`、`probe/virtualization/el2-rmtfs-start`、`probe/lte/lte-unit-guard`、`probe/lte/lte-framework-boot`、`probe/lte/radio-stage`、`probe/virtualization/spx-model-select.c`）**：
+  - 在通用单镜像中并列打包微软官方 `8180_CAS` 无 Modem MPSS 固件（`qcmpss8180_nm.mbn`，`48 MiB` ELF 载荷跨度）至 `firmware/qcom/msft/surface/pro-x-cas/qcmpss8180.mbn`。
+  - 在 UEFI `qebspilaa64.efi` 中加入带校验和验证的 SMBIOS Type 1 SKU 识别（`spx_guid_eq` + `spx_is_wifi_only_sku`）：检测到 `Surface_Pro_X_2010` 时自动路由至 `pro-x-cas/qcmpss8180.mbn`（`0x3000000`），SQ1/SQ2 LTE 机型维持原路径不变；同时在 `Surface_Pro_X_2010` 或 `*_nm.mbn` / `*/pro-x-cas/*` 下自动跳过 LTE FSG 采集与蜂窝服务拉起，并放行 `el2-rmtfs-start` 对 `qcmpss8180_nm.mbn` 的校验。
+  - 改造 `qebspilaa64.efi` 为逐节点独立发布 `microsoft,el2-preboot-status`，仅对实际成功的 DSP 置位 `microsoft,el2-preboot-complete = 1`，任一可选外围 DSP 失败不再触发 UEFI 硬重启循环或连累其他正常 DSP。
+- **非阻塞外设启动顺序与 Rescue 模式隔离加固（`probe/test2/spx-peripheral-boot`、`probe/test2/sq2-wifi-driver.c`、`probe/sensors/spx-sensors-{boot,stage}`、`probe/rescue/spx-rescue-{net,handoff}`、`scripts/disk_image.py`）**：
+  - 将不影响进桌面的外设初始化（`cpu-frequency-start`、SPI-HID/电池/充电/RTC 模块与 `hwclock`、`touch-services`、`spx-sensors-boot` 以及并行 `wifi-services` + `ath10k_snoc`）统一迁入磁盘发现后的异步幂等脚本 `/bin/spx-peripheral-boot`，磁盘/Rescue shell 前仅同步加载 Type Cover 键盘；为 `spx-camera-boot` 增加 `10s` 上限、`spx-typec-early` 改为非致命，并在 `exec native-handoff /newroot` 前加入最长 `8s` 的非致命 `/run/spx-rmtfs-ready` 屏障（确保 `rmtfs` 在根覆盖前完成 `libudev` 初始化，同时绝不阻塞 Rescue 模式或桌面启动）。
+  - 在 Android `WifiService` 工作线程的 `sq2-wifi-driver.c` 中加入最长 `15s` 的 `wait_for_wifi_driver()` 等待以消除异步 `ath10k_snoc` 探测期的冷启 `ENODEV` 竞态，并提供诊断期禁用 Wi-Fi 开关（`spx.nowifi=1`、`/media/esp/SPX-NO-WIFI-INIT`、`/media/esp/SPX-RESCUE-NOWIFI`、`sq2.rescue_nowifi=1`）。
+- **实测范围说明**：已在 **SQ2 LTE（`Surface_Pro_X_H_1876`）** 完成实机验证：冷启动、4 个 UEFI 预启动 DSP（`adsp` / `cdsp` / `modem` / `slpi` 全部 `attached` 且 `microsoft,el2-preboot-complete = 1`）、`rmtfs` + Wi-Fi + LTE（`rmnet_data0`）、触屏（`iptsd`）、传感器（`spx-sensor-rpcd`）、摄像头、Type-C、CPU 调频及 `s2idle` `pm_test=devices` 挂起/唤醒（`success=1 fail=0`，用户态冻结 `0.086s`）；全部 93 项主机单元测试（含 ASan/UBSan C 测试）通过。**无 LTE 纯 Wi-Fi 版（`Surface_Pro_X_2010`）与 SQ1 实机尚待社区测试验证。**
+
+---
+
 ## v1.0.2 (2026-12-09)
 
 - **修复部分机型内置 eDP HPD 超时闪屏/黑屏并加固链路判定（`0020-spx-edp-2.7g-and-panel-timing.patch`、`scripts/prepare-spx-edp-dtb.py`、`patches/spx-dp-s2idle.patch`）**：

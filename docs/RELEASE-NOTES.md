@@ -4,6 +4,21 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.0.3-pre1 (2026-12-11) *(Pre-release — Recommended ONLY for non-LTE / Wi-Fi-only Surface Pro X)*
+
+> **Audience**: This pre-release is intended **only for non-LTE (Wi-Fi-only, Model 2010 / `Surface_Pro_X_2010`) Surface Pro X devices** (or users hitting early boot stalls on `v1.0.2`). **LTE devices already running `v1.0.2` cleanly do not need to update.**
+
+- **Surface Pro X Wi-Fi (Model 2010 / `8180_CAS`) No-Modem MPSS Compatibility (`scripts/prepare-spx-wifi-mpss-fw.py`, `scripts/prepare-spx-wifi-mpss-efi.py`, `probe/virtualization/el2-rmtfs-start`, `probe/lte/lte-unit-guard`, `probe/lte/lte-framework-boot`, `probe/lte/radio-stage`, `probe/virtualization/spx-model-select.c`)**:
+  - Bundles Microsoft's official `8180_CAS` APQ no-modem MPSS firmware (`qcmpss8180_nm.mbn`, `48 MiB` ELF load span) at `firmware/qcom/msft/surface/pro-x-cas/qcmpss8180.mbn` alongside existing LTE firmware in the single universal image.
+  - Adds checksum-validated SMBIOS Type 1 SKU detection (`Surface_Pro_X_2010`) in `qebspilaa64.efi` (`spx_guid_eq` + `spx_is_wifi_only_sku`) to route Wi-Fi-only units to `pro-x-cas/qcmpss8180.mbn` (`0x3000000` span) while preserving LTE routing for SQ1/SQ2 LTE models; skips LTE FSG/radio staging automatically on `Surface_Pro_X_2010` and `*_nm.mbn` / `*/pro-x-cas/*` builds, and accepts `qcmpss8180_nm.mbn` in `el2-rmtfs-start`.
+  - Makes UEFI `qebspilaa64.efi` publish each remoteproc's `microsoft,el2-preboot-status` independently and set `microsoft,el2-preboot-complete = 1` only for DSPs that succeeded, without forcing a UEFI reboot loop or invalidating healthy DSPs when an optional peripheral DSP fails.
+- **Non-Blocking Peripheral & Safe Rescue Boot Order (`probe/test2/spx-peripheral-boot`, `probe/test2/sq2-wifi-driver.c`, `probe/sensors/spx-sensors-{boot,stage}`, `probe/rescue/spx-rescue-{net,handoff}`, `scripts/disk_image.py`)**:
+  - Moves non-desktop peripheral bring-up (`cpu-frequency-start`, SPI-HID/battery/charger/RTC modules + `hwclock`, `touch-services`, `spx-sensors-boot`, and `wifi-services` + `ath10k_snoc`) into asynchronous, idempotent `/bin/spx-peripheral-boot` after boot-source disk discovery, keeping only Type Cover keyboard synchronous before storage/Rescue shell; bounds `spx-camera-boot` to `10s`, makes `spx-typec-early` non-fatal, and adds a bounded `8s` pre-handoff `/run/spx-rmtfs-ready` barrier before `native-handoff` so `rmtfs` finishes `libudev` initialization before `/` over-mount while never blocking Rescue Mode or desktop startup.
+  - Adds a bounded `15s` `wait_for_wifi_driver()` wait inside Android `WifiService`'s worker thread (`sq2-wifi-driver.c`) to eliminate cold-boot `ENODEV` races while `ath10k_snoc` probes asynchronously, and adds diagnostic Wi-Fi skip switches (`spx.nowifi=1`, `/media/esp/SPX-NO-WIFI-INIT`, `/media/esp/SPX-RESCUE-NOWIFI`, `sq2.rescue_nowifi=1`).
+- **Verification Scope**: Hardware-verified on **SQ2 LTE (`Surface_Pro_X_H_1876`)** across cold boot, all 4 UEFI-prebooted DSPs (`adsp`, `cdsp`, `modem`, `slpi` all `attached`, `microsoft,el2-preboot-complete = 1`), `rmtfs` + Wi-Fi + LTE (`rmnet_data0`), touch (`iptsd`), sensors (`spx-sensor-rpcd`), camera, Type-C, CPUFreq, and `s2idle` `pm_test=devices` suspend/resume (`success=1 fail=0`, `0.086s` userspace freeze); all 93 host unit tests (including ASan/UBSan C harness for SMBIOS SKU routing and per-node FDT publish) pass. **Hardware validation on non-LTE Wi-Fi-only (`Surface_Pro_X_2010`) and SQ1 units is pending community testing.**
+
+---
+
 ## v1.0.2 (2026-12-09)
 
 - **Internal eDP `no-hpd` Fix & Link-Check Hardening (`0020-spx-edp-2.7g-and-panel-timing.patch`, `scripts/prepare-spx-edp-dtb.py`, `patches/spx-dp-s2idle.patch`)**:
