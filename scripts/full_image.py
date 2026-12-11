@@ -1047,10 +1047,16 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
     install_display_compat(records, bodies)
     install_powerhint(records, bodies)
     install_event_watchers(records, bodies, (compiled_helpers or {}).get('bin/spx-event-wait'))
-    if 'bin/lte-framework-boot' in bodies:
-        lte_boot = (ROOT / 'probe/lte/lte-framework-boot').read_bytes().replace(b'\r\n', b'\n')
-        subprocess.run(['sh', '-n'], input=lte_boot, check=True, capture_output=True)
-        bodies['bin/lte-framework-boot'] = lte_boot
+    for helper_name, helper_rel in (
+        ('bin/el2-rmtfs-start', 'probe/virtualization/el2-rmtfs-start'),
+        ('bin/lte-unit-guard', 'probe/lte/lte-unit-guard'),
+        ('bin/lte-framework-boot', 'probe/lte/lte-framework-boot'),
+        ('bin/radio-stage', 'probe/lte/radio-stage'),
+    ):
+        if helper_name in bodies:
+            helper_bytes = (ROOT / helper_rel).read_bytes().replace(b'\r\n', b'\n')
+            subprocess.run(['sh', '-n'], input=helper_bytes, check=True, capture_output=True)
+            bodies[helper_name] = helper_bytes
     if 'bin/power-input-boot' in bodies:
         power_input_boot = (ROOT / 'probe/test2/power-input-boot').read_bytes().replace(b'\r\n', b'\n')
         subprocess.run(['sh', '-n'], input=power_input_boot, check=True, capture_output=True)
@@ -1435,6 +1441,41 @@ def build(args, compile_kernel):
         sensor_dt = bundle/'android-el2.dtb'
         sensor_dt.write_bytes(prepare_dtb(sensor_dt.read_bytes(), sensors))
         (bundle/'qebspilaa64.efi').write_bytes(sensors['qebspilaa64.efi'])
+    wifi_mpss_mod = module('spx_wifi_mpss_fw', 'prepare-spx-wifi-mpss-fw.py')
+    wifi_mpss = wifi_mpss_mod.load_optional(private)
+    wifi_mpss_efi_source = None
+    if wifi_mpss is not None:
+        qebspil_roots = (
+            private.parent / 'dependency-import/sources',
+            ROOT / 'private/dependency-import/sources',
+        )
+        qebspil_src = next(
+            (r for r in qebspil_roots if (r / 'qebspil/.git').exists()
+             and (r / 'qebspil-gnu-efi/.git').exists()
+             and (r / 'qebspil-dtc/.git').exists()),
+            None,
+        )
+        venus_fw = private / 'kernel-6.18/firmware/qcom/venus-5.2/venus.mbn'
+        prebuilt_wifi_efi = private / 'wifi-mpss/qebspilaa64.efi'
+        if qebspil_src is not None and venus_fw.is_file() and shutil.which('aarch64-linux-gnu-gcc'):
+            efi_work = args.output / 'qebspil-wifi-mpss'
+            p1, p2, p3 = efi_work / 'parent', efi_work / 'slpi', efi_work / 'wifi'
+            if efi_work.exists():
+                shutil.rmtree(efi_work)
+            efi_work.mkdir(parents=True)
+            run([sys.executable, ROOT / 'scripts/prepare-sq2-el2-preboot.py', '--output', p1,
+                 '--source', qebspil_src / 'qebspil',
+                 '--gnu-efi-source', qebspil_src / 'qebspil-gnu-efi',
+                 '--dtc-source', qebspil_src / 'qebspil-dtc',
+                 '--venus-firmware', venus_fw])
+            run([sys.executable, ROOT / 'scripts/prepare-spx-slpi-efi.py', p1, p2])
+            run([sys.executable, ROOT / 'scripts/prepare-spx-wifi-mpss-efi.py', p2, p3])
+            run(['make', '-C', p3, 'CROSS_COMPILE=aarch64-linux-gnu-', '-j' + str(args.jobs)])
+            (bundle / 'qebspilaa64.efi').write_bytes((p3 / 'out/qebspilaa64.efi').read_bytes())
+            wifi_mpss_efi_source = 'source-compiled'
+        elif prebuilt_wifi_efi.is_file():
+            (bundle / 'qebspilaa64.efi').write_bytes(prebuilt_wifi_efi.read_bytes())
+            wifi_mpss_efi_source = str(prebuilt_wifi_efi)
     ksu_modules = {}
     ksu_modules_meta = None
     device_faker_meta = None
@@ -1525,9 +1566,15 @@ def build(args, compile_kernel):
         jobs=args.jobs,build_only=False,resume_build=False,kernel_mode=args.kernel_mode,
         graphics_argument=graphics_token,esp_only=esp_only,anonymous=True,
         boot_gnu_efi=boot_gnu_efi)
+    extra_firmware = {}
     if sensors is not None:
         from full_image_sensors import FIRMWARE
-        disk_args.additional_firmware={FIRMWARE.removeprefix('firmware/'): sensors[FIRMWARE]}
+        extra_firmware[FIRMWARE.removeprefix('firmware/')] = sensors[FIRMWARE]
+    if wifi_mpss is not None:
+        wifi_mpss_bytes, wifi_mpss_meta = wifi_mpss
+        extra_firmware[wifi_mpss_meta['esp_relpath']] = wifi_mpss_bytes
+    if extra_firmware:
+        disk_args.additional_firmware = extra_firmware
     report=disk_build(disk_args)
     ota_report = None
     if not getattr(args, 'skip_ota', False):
@@ -1576,6 +1623,10 @@ def build(args, compile_kernel):
         ksu_modules=ksu_modules_meta,
         device_faker_fork=device_faker_meta,
         sensors_enabled=sensors is not None,
+        wifi_mpss=(
+            dict(wifi_mpss[1], efi_source=wifi_mpss_efi_source)
+            if wifi_mpss is not None else None
+        ),
         sensor_modules_rebuilt=bool(sensors is not None and compiled and not reuse),
         sensor_hal_sha256=_sha256(sensors["sensors.spx.so"]) if sensors else None,
         camera_enabled=camera is not None,

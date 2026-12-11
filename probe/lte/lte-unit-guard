@@ -12,3 +12,16 @@ case "$(tr -d '\000' < /proc/device-tree/model)" in
  'Microsoft Surface Pro X (SQ1)'|'Microsoft Surface Pro X (SQ2)') ;;
  *) exit 1;;
 esac
+# Surface Pro X Wi-Fi (Model 2010 / Caspar) has no cellular modem hardware.
+sku_file="${SPX_DMI_SKU_FILE:-/sys/class/dmi/id/product_sku}"
+if [ -r "$sku_file" ]; then
+    case "$(tr -d '\r\n\000' < "$sku_file" 2>/dev/null)" in
+        Surface_Pro_X_2010) exit 1;;
+    esac
+fi
+mpss_fw_file="${SPX_MPSS_FW_NODE:-/sys/firmware/devicetree/base/soc@0/remoteproc@4080000/firmware-name}"
+if [ -r "$mpss_fw_file" ]; then
+    case "$(tr -d '\000' < "$mpss_fw_file" 2>/dev/null)" in
+        */pro-x-cas/*|*_nm.mbn) exit 1;;
+    esac
+fi

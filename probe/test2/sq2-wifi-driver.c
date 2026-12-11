@@ -17,8 +17,19 @@ int is_wifi_driver_loaded(void) {
     const char *name=strrchr(driver,'/');
     return name && !strcmp(name+1,"ath10k_snoc");
 }
+static int wait_for_wifi_driver(void) {
+    /* Non-blocking boot loads wifi-services + ath10k_snoc asynchronously.
+     * Wait briefly inside Android WifiService's worker thread so cold-boot
+     * Wi-Fi does not fail with ENODEV while ath10k_snoc is still probing.
+     */
+    for (int i = 0; i < 60; i++) {
+        if (is_wifi_driver_loaded()) return 1;
+        usleep(250000);
+    }
+    return is_wifi_driver_loaded();
+}
 int wifi_load_driver(void) {
-    if (!is_wifi_driver_loaded()) { errno=ENODEV; return -1; }
+    if (!wait_for_wifi_driver()) { errno=ENODEV; return -1; }
     __android_log_print(ANDROID_LOG_INFO,"sq2-wifi","Resident ath10k_snoc verified through sysfs");
     __system_property_set("wlan.driver.status","ok");
     return 0;
@@ -41,7 +52,8 @@ int sq2_driver_state(const char *state) {
     if (!state || (strcmp(state,"ON") && strcmp(state,"OFF") && strcmp(state,"1") && strcmp(state,"0"))) {
         errno=EOPNOTSUPP; return -1;
     }
-    if (!is_wifi_driver_loaded()) { errno=ENODEV; return -1; }
+    int want_on = !strcmp(state, "ON") || !strcmp(state, "1");
+    if (want_on ? !wait_for_wifi_driver() : !is_wifi_driver_loaded()) { errno=ENODEV; return -1; }
     return 0;
 }
 const char *wifi_get_fw_path(int mode) { (void)mode; return NULL; }

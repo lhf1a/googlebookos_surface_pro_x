@@ -11,6 +11,7 @@
 #if SPX_LTE_AUTO && !FALLBACK
 EFI_STATUS spx_lte_fsg_prepare(EFI_HANDLE,EFI_SYSTEM_TABLE *,const char *);
 static char device_uuid[37];
+static int wifi_only_sku;
 static void remember_uuid(const UINT8 *p) {
     static const unsigned order[]={3,2,1,0,5,4,7,6,8,9,10,11,12,13,14,15};
     static const char hex[]="0123456789abcdef";
@@ -41,7 +42,16 @@ static int identify(const UINT8 *p, UINTN bytes) {
         while(end+1<bytes && (p[end] || p[end+1])) end++;
         if(end+1>=bytes) return 0;
 #if SPX_LTE_AUTO && !FALLBACK
-        if(p[off]==1 && len>=24)remember_uuid(p+off+8);
+        if(p[off]==1 && len>=24) {
+            remember_uuid(p+off+8);
+            if(len>=0x1a && p[off+0x19]) {
+                UINTN sk=off+len, si=1;
+                while(sk<end && si<p[off+0x19]) { while(sk<end && p[sk]) sk++; sk++; si++; }
+                if(si==p[off+0x19] && sk<end &&
+                   begins(p+sk,end-sk,"Surface_Pro_X_2010") &&
+                   (end-sk==18 || p[sk+18]==0)) wifi_only_sku=1;
+            }
+        }
 #endif
         if(p[off]==4 && len>16 && p[off+16]) {
             s=off+len;
@@ -78,8 +88,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     }
     if(!model) { Print(L"SPX: SQ1/SQ2 SMBIOS identity unavailable; stopped.\n"); return EFI_UNSUPPORTED; }
 #if SPX_LTE_AUTO && !FALLBACK
-    ret=spx_lte_fsg_prepare(image,st,device_uuid);
-    if(EFI_ERROR(ret))Print(L"SPX LTE own-device capture/cache: %r; continuing Android launcher.\n",ret);
+    if(!wifi_only_sku) {
+        ret=spx_lte_fsg_prepare(image,st,device_uuid);
+        if(EFI_ERROR(ret))Print(L"SPX LTE own-device capture/cache: %r; continuing Android launcher.\n",ret);
+    }
 #endif
     name=model==1 ? (FALLBACK?L"\\EFI\\SQ1Fallback\\el2launch.efi":L"\\EFI\\SQ1Default\\el2launch.efi")
                   : (FALLBACK?L"\\EFI\\SQ2Fallback\\el2launch.efi":L"\\EFI\\SQ2Default\\el2launch.efi");

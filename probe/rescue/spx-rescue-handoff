@@ -58,14 +58,18 @@ if [ "$_spx_mode" = "normal" ]; then
     rescue=0
     debug=0
     if [ "${smoke:-0}" = 0 ] && [ "${ssd_smoke:-0}" = 0 ]; then
-        if command -v cpu-frequency-start >/dev/null 2>&1; then
-            cpu-frequency-start > "$_spx_logs/cpu-frequency.txt" 2>&1 || echo 'SQ2_CPUFREQ_NOT_READY: see RAM log'
+        if [ -x "${SPX_PERIPHERAL_BOOT_BIN:-/bin/spx-peripheral-boot}" ]; then
+            "${SPX_PERIPHERAL_BOOT_BIN:-/bin/spx-peripheral-boot}" > "$_spx_logs/peripheral-boot.txt" 2>&1 &
+        else
+            if command -v cpu-frequency-start >/dev/null 2>&1; then
+                cpu-frequency-start > "$_spx_logs/cpu-frequency.txt" 2>&1 || echo 'SQ2_CPUFREQ_NOT_READY: see RAM log'
+            fi
+            if [ -x "${SPX_SENSORS_BOOT_BIN:-/bin/spx-sensors-boot}" ]; then
+                "${SPX_SENSORS_BOOT_BIN:-/bin/spx-sensors-boot}" > "$_spx_logs/sensors-boot.txt" 2>&1 || echo 'SPX_SENSORS_NOT_READY: see RAM log'
+            fi
         fi
         if [ -x "${SPX_CAMERA_BOOT_BIN:-/bin/spx-camera-boot}" ]; then
-            "${SPX_CAMERA_BOOT_BIN:-/bin/spx-camera-boot}" > "$_spx_logs/camera-boot.txt" 2>&1 || echo SPX_CAMERA_NOT_READY
-        fi
-        if [ -x "${SPX_SENSORS_BOOT_BIN:-/bin/spx-sensors-boot}" ]; then
-            "${SPX_SENSORS_BOOT_BIN:-/bin/spx-sensors-boot}" > "$_spx_logs/sensors-boot.txt" 2>&1 || echo 'SPX_SENSORS_NOT_READY: see RAM log'
+            timeout 10 "${SPX_CAMERA_BOOT_BIN:-/bin/spx-camera-boot}" > "$_spx_logs/camera-boot.txt" 2>&1 || echo SPX_CAMERA_NOT_READY
         fi
     fi
 else

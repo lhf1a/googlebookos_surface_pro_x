@@ -13,4 +13,12 @@ if [ -r "$slpi/compatible" ] && grep -q 'qcom,sc8180x-slpi-pas' "$slpi/compatibl
     for m in qcom_common qcom_q6v5 mdt_loader qcom_pil_info; do modprobe "$m"; done
     [ -d /sys/module/fastrpc ] || insmod /etc/spx-sensors/modules/fastrpc.ko
     [ -d /sys/module/spx_slpi_pas ] || insmod /etc/spx-sensors/modules/spx-slpi-pas.ko
+    for _ in 1 2 3 4 5; do
+        [ -c /dev/fastrpc-sdsp ] && break
+        sleep 1
+    done
+    if [ -c /dev/fastrpc-sdsp ] && [ -x /bin/spx-sensor-rpcd ] && mkdir /run/spx-sensor-rpcd.lock 2>/dev/null; then
+        [ -L /etc/spx-sensors/rpc-root/socinfo ] || ln -s /sys/devices/soc0 /etc/spx-sensors/rpc-root/socinfo 2>/dev/null || true
+        /bin/spx-sensor-rpcd -s -f /dev/fastrpc-sdsp -R /etc/spx-sensors/rpc-root </dev/null >/logs/sensors-rpc.txt 2>&1 &
+    fi
 fi

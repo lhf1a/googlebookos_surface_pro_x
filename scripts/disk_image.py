@@ -439,6 +439,7 @@ fi
     delta['bin/gscd-availability-stage'] = (0o100755, boot_helper('gscd-availability-stage'))
     delta['bin/spx-service-hygiene-stage'] = (0o100755, boot_helper('spx-service-hygiene-stage'))
     delta['bin/spx-oem-cleanup-boot'] = (0o100755, boot_helper('spx-oem-cleanup-boot'))
+    delta['bin/spx-peripheral-boot'] = (0o100755, boot_helper('spx-peripheral-boot'))
     delta['bin/lab-input-posture'] = (0o100755, boot_helper('lab-input-posture'))
     delta['bin/touch-services'] = (0o100755, boot_helper('touch-services'))
     delta['bin/touch-framework-ready'] = (0o100755, boot_helper('touch-framework-ready'))
@@ -470,7 +471,7 @@ fi
     for name in apply(runtime_bodies):
         if name not in delta or name == 'bin/prepare-native-gpu':
             delta[name] = (before[name][0],runtime_bodies[name])
-    for name in ['init','bin/prepare-native-ssd','bin/spx-service-hygiene-stage','bin/spx-oem-cleanup-boot','bin/lab-input-posture', *early_storage]:
+    for name in ['init','bin/prepare-native-ssd','bin/spx-service-hygiene-stage','bin/spx-oem-cleanup-boot','bin/spx-peripheral-boot','bin/lab-input-posture', *early_storage]:
         subprocess.run(['sh','-n'],input=delta[name][1],check=True)
     rest, offset, insert, identity = base, 0, len(base), False
     while rest:
@@ -538,6 +539,107 @@ def optimize_boot_init(init):
     duplicate = b'hid_multitouch surface_aggregator surface_aggregator_registry surface_aggregator_hub surface_hid_core surface_hid'
     require(init.count(duplicate) == 1, 'Unknown common-module load group')
     init = init.replace(duplicate, b'hid_multitouch surface_hid', 1)
+    # Move non-desktop peripherals (cpufreq, SPI touch, battery/RTC, Wi-Fi/MPSS,
+    # sensors) off the blocking critical path into async spx-peripheral-boot,
+    # and never run them before Rescue Mode enters its shell.
+    pre_disk_peripherals = (
+        b"    # SQ2_CPUFREQ_V1: matching hardware driver before Android starts.\n"
+        b"    cpu-frequency-start > /logs/cpu-frequency.txt 2>&1 || echo 'SQ2_CPUFREQ_NOT_READY: see RAM log'\n"
+        b"    for m in hid_multitouch surface_hid spi-geni-qcom spi-hid surface_battery surface_charger rtc-surface tun dummy; do\n"
+        b'        timeout 15 modprobe "$m" >> /logs/module-load.txt 2>&1\n'
+        b"    done\n"
+        b"    timeout 5 hwclock -s -u >> /logs/module-load.txt 2>&1\n"
+    )
+    fast_keyboard_only = (
+        b"    # Keep only Type Cover keyboard synchronous before disk discovery / Rescue shell.\n"
+        b"    for m in hid_multitouch surface_hid; do\n"
+        b'        timeout 15 modprobe "$m" >> /logs/module-load.txt 2>&1\n'
+        b"    done\n"
+    )
+    require(init.count(pre_disk_peripherals) == 1, 'Unknown pre-disk peripheral block')
+    init = init.replace(pre_disk_peripherals, fast_keyboard_only, 1)
+
+    for debug_guard in (
+        b'    if [ "$debug" = 1 ] && [ "$rescue" = 0 ]; then\n',
+        b'    if [ "$debug" = 1 ]; then\n',
+    ):
+        blocking_wifi_block = (
+            debug_guard
+            + b"        echo 'Preparing Wi-Fi and diagnostic SSH (maximum 120 seconds)...'\n"
+            + b"        if timeout 120 network-up > /logs/network-up.txt 2>&1; then\n"
+            + b"            start-ssh\n"
+            + b"            keep-debug-route > /logs/debug-route.txt 2>&1 &\n"
+            + b"        fi\n"
+            + b"        touch-services > /logs/touch-startup.txt 2>&1\n"
+            + b"    else\n"
+            + b"        # Required QCOM firmware services are shared by Wi-Fi and audio.\n"
+            + b"        # Load hardware only: Android owns Wi-Fi state, association and DHCP.\n"
+            + b"        wifi-services > /logs/wifi-services-startup.txt 2>&1\n"
+            + b"        timeout 40 modprobe ath10k_snoc >> /logs/wifi-services-startup.txt 2>&1\n"
+            + b"        touch-services > /logs/touch-startup.txt 2>&1 &\n"
+            + b"    fi\n"
+        )
+        if blocking_wifi_block in init:
+            require(init.count(blocking_wifi_block) == 1, 'Ambiguous post-disk Wi-Fi block')
+            async_peripherals = (
+                b'    # Non-desktop peripherals run asynchronously on normal boot and never block Rescue Mode.\n'
+                b'    if [ "$rescue" = 0 ]; then\n'
+                b'        if [ "$debug" = 1 ]; then\n'
+                b"            echo 'Preparing Wi-Fi and diagnostic SSH (maximum 120 seconds)...'\n"
+                b"            if timeout 120 network-up > /logs/network-up.txt 2>&1; then\n"
+                b"                start-ssh\n"
+                b"                keep-debug-route > /logs/debug-route.txt 2>&1 &\n"
+                b"            fi\n"
+                b'            if [ ! -f /media/esp/SPX-OTA-PENDING ]; then\n'
+                b'                /bin/spx-peripheral-boot --skip-wifi > /logs/peripheral-boot.txt 2>&1 &\n'
+                b'            fi\n'
+                b'        elif [ ! -f /media/esp/SPX-OTA-PENDING ]; then\n'
+                b'            /bin/spx-peripheral-boot > /logs/peripheral-boot.txt 2>&1 &\n'
+                b'        fi\n'
+                b'    fi\n'
+            )
+            init = init.replace(blocking_wifi_block, async_peripherals, 1)
+            break
+    else:
+        raise ValueError('Unknown post-disk Wi-Fi/peripheral block')
+
+    # Keep camera probe bounded so a stuck camera bus cannot hang desktop boot.
+    cam_line = b'    /bin/spx-camera-boot > /logs/camera-boot.txt 2>&1 || echo SPX_CAMERA_NOT_READY\n'
+    if cam_line in init:
+        init = init.replace(
+            cam_line,
+            b'    timeout 10 /bin/spx-camera-boot > /logs/camera-boot.txt 2>&1 || echo SPX_CAMERA_NOT_READY\n',
+            1,
+        )
+
+    # Sensors boot is now launched asynchronously inside spx-peripheral-boot.
+    sync_sensors_block = (
+        b'if [ "$smoke" = 0 ] && [ "$ssd_smoke" = 0 ] && [ "$rescue" = 0 ]; then\n'
+        b"    /bin/spx-sensors-boot > /logs/sensors-boot.txt 2>&1 || echo 'SPX_SENSORS_NOT_READY: see RAM log'\n"
+        b'fi\n'
+    )
+    if sync_sensors_block in init:
+        init = init.replace(sync_sensors_block, b'', 1)
+
+    # Ensure rmtfs completes libudev initialization before native-handoff
+    # over-mounts '/' (libudev chase() aborts with path_is_absolute if started
+    # after mount --move /newroot /). Bounded to 8s so a slow/missing modem
+    # never blocks reaching the Android desktop.
+    handoff_line = b'exec native-handoff /newroot\n'
+    rmtfs_barrier = (
+        b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-rmtfs-ready ]; then\n'
+        b'    _rmtfs_wait=0\n'
+        b'    while [ ! -e /run/spx-rmtfs-ready ] && [ "$_rmtfs_wait" -lt 8 ]; do\n'
+        b'        sleep 1\n'
+        b'        _rmtfs_wait=$((_rmtfs_wait + 1))\n'
+        b'    done\n'
+        b'fi\n'
+        + handoff_line
+    )
+    if handoff_line in init and b'spx-rmtfs-ready' not in init:
+        require(init.count(handoff_line) == 1, 'Ambiguous native-handoff line')
+        init = init.replace(handoff_line, rmtfs_barrier, 1)
+
     cache = b'rm -f /lib/modules/"$(uname -r)"/modules.dep.bb\n'
     require(init.count(cache) == 1, 'Unknown module-cache initialization')
     init = init.replace(cache, b'', 1)
@@ -561,6 +663,13 @@ def optimize_boot_init(init):
 
 
 def optional_boot_failures(init):
+    early_typec = b'    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || fail typec-early\n'
+    if early_typec in init:
+        init = init.replace(
+            early_typec,
+            b'    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || echo SPX_TYPEC_EARLY_FAILED_NONFATAL\n',
+            1,
+        )
     old=b'/bin/spx-typec-stage >> /logs/spx-typec.txt 2>&1 || fail typec-storage-protection\n'
     new=b'typec_routing_allowed=0\nif /bin/spx-typec-stage >> /logs/spx-typec.txt 2>&1; then\n    typec_routing_allowed=1\nelse\n    echo TYPEC_OPTIONAL_ROUTING_SKIPPED_STORAGE_MASK_NOT_READY\nfi\n'
     require(init.count(old)==1,'Unknown Type-C protection stage')

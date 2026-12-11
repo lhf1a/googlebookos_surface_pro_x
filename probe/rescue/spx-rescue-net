@@ -246,8 +246,18 @@ cmd_start() {
     if ! pid_matches "$(cat "$USB_WATCH_PID" 2>/dev/null || true)" spx-rescue-net; then
         "$0" usb-watch >> "$LOGS_DIR/rescue-usb-net.txt" 2>&1 < /dev/null &
     fi
-    # Initialize Wi-Fi supplicant so wifi-tui can scan/connect immediately.
-    if ! pid_matches "$(cat "$WPA_PID" 2>/dev/null || true)" wpa_supplicant; then
+    # Initialize Wi-Fi supplicant asynchronously unless diagnostic escape hatch disables it.
+    _skip_rescue_wifi=0
+    if [ -e "$ESP_DIR/SPX-RESCUE-NOWIFI" ] || [ -e "$ESP_DIR/SPX-NO-WIFI-INIT" ]; then
+        _skip_rescue_wifi=1
+    elif [ -r /proc/cmdline ]; then
+        case " $(cat /proc/cmdline 2>/dev/null) " in
+            *' sq2.rescue_nowifi=1 '*|*' spx.nowifi=1 '*) _skip_rescue_wifi=1 ;;
+        esac
+    fi
+    if [ "$_skip_rescue_wifi" = 1 ]; then
+        echo "SPX_RESCUE_WIFI_SKIPPED" >> "$LOGS_DIR/rescue-wifi-init.txt"
+    elif ! pid_matches "$(cat "$WPA_PID" 2>/dev/null || true)" wpa_supplicant; then
         "$0" wifi-init >> "$LOGS_DIR/rescue-wifi-init.txt" 2>&1 < /dev/null &
         echo $! > "$WIFI_INIT_PID"
     fi

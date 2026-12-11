@@ -1,0 +1,86 @@
+#!/bin/busybox sh
+# Non-blocking peripheral bring-up for normal Android boot.
+# Runs asynchronously after boot-source disk discovery so slow or failing
+# peripheral subsystems (Wi-Fi/MPSS, cpufreq, touch, battery/RTC, sensors)
+# never block Rescue Mode or reaching the Android desktop.
+set -u
+export PATH=/bin:/sbin
+
+ROOT_PREFIX="${SPX_PERIPHERAL_ROOT:-}"
+RUN_DIR="${ROOT_PREFIX}/run"
+LOGS_DIR="${ROOT_PREFIX}/logs"
+ESP_DIR="${ROOT_PREFIX}/media/esp"
+CMDLINE_FILE="${SPX_CMDLINE_FILE:-/proc/cmdline}"
+
+mkdir -p "$RUN_DIR" "$LOGS_DIR"
+
+skip_wifi=0
+for arg in "$@"; do
+    case "$arg" in
+        --skip-wifi) skip_wifi=1 ;;
+    esac
+done
+
+cmdline=""
+[ -r "$CMDLINE_FILE" ] && read -r cmdline < "$CMDLINE_FILE"
+case " $cmdline " in
+    *' sq2.rescue=1 '*|*' sq2.native=smoke '*|*' sq2.native=ssd-smoke '*) exit 0 ;;
+esac
+
+# Idempotent per-boot guard (also safe across rescue -> start-android handoff).
+mkdir "$RUN_DIR/spx-peripheral-boot.lock" 2>/dev/null || exit 0
+
+echo "SPX_PERIPHERAL_BOOT_START skip_wifi=$skip_wifi"
+
+# 1. Hardware CPU frequency LUT (non-blocking).
+if command -v cpu-frequency-start >/dev/null 2>&1; then
+    cpu-frequency-start > "$LOGS_DIR/cpu-frequency.txt" 2>&1 &
+fi
+
+# 2. ALS + SLPI sensor drivers & hexagonrpcd (non-blocking, independent of SPI).
+if [ -x /bin/spx-sensors-boot ]; then
+    /bin/spx-sensors-boot > "$LOGS_DIR/sensors-boot.txt" 2>&1 &
+fi
+
+# 3. QCOM remoteproc/RMTFS/Wi-Fi bring-up in parallel with SPI/RTC modules so
+# wlan0 appears as early as possible without blocking Android desktop startup.
+if [ "$skip_wifi" = 0 ] && [ ! -e "$ESP_DIR/SPX-NO-WIFI-INIT" ]; then
+    case " $cmdline " in
+        *' spx.nowifi=1 '*)
+            echo "SPX_PERIPHERAL_WIFI_SKIPPED_CMDLINE"
+            touch "$RUN_DIR/spx-rmtfs-ready" "$RUN_DIR/spx-peripheral-wifi-done" 2>/dev/null || true
+            ;;
+        *)
+            (
+                if command -v wifi-services >/dev/null 2>&1; then
+                    wifi-services > "$LOGS_DIR/wifi-services-startup.txt" 2>&1 || true
+                fi
+                touch "$RUN_DIR/spx-rmtfs-ready" 2>/dev/null || true
+                timeout 40 modprobe ath10k_snoc >> "$LOGS_DIR/wifi-services-startup.txt" 2>&1 || true
+                touch "$RUN_DIR/spx-peripheral-wifi-done" 2>/dev/null || true
+            ) &
+            wifi_pid=$!
+            ;;
+    esac
+else
+    echo "SPX_PERIPHERAL_WIFI_SKIPPED"
+    touch "$RUN_DIR/spx-rmtfs-ready" "$RUN_DIR/spx-peripheral-wifi-done" 2>/dev/null || true
+fi
+
+# 4. Peripheral input / power / RTC / virtual network modules.
+for m in spi-geni-qcom spi-hid surface_battery surface_charger rtc-surface tun dummy; do
+    timeout 15 modprobe "$m" >> "$LOGS_DIR/module-load.txt" 2>&1 || true
+done
+timeout 5 hwclock -s -u >> "$LOGS_DIR/module-load.txt" 2>&1 || true
+
+# 5. IPTSd touchscreen daemon (after spi-hid).
+if command -v touch-services >/dev/null 2>&1; then
+    touch-services > "$LOGS_DIR/touch-startup.txt" 2>&1 &
+fi
+
+if [ -n "${wifi_pid:-}" ]; then
+    wait "$wifi_pid" 2>/dev/null || true
+fi
+
+echo "SPX_PERIPHERAL_BOOT_DONE"
+exit 0

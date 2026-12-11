@@ -53,11 +53,12 @@ def main():
     if efi:
         report['reused']['efi'] = {'path':str(efi.resolve()), 'sha256':digest(efi)}
     else:
-        parent, child = a.output/'efi-parent', a.output/'efi-slpi'
+        parent, slpi, child = a.output/'efi-parent', a.output/'efi-slpi', a.output/'efi-wifi-mpss'
         run([sys.executable,ROOT/'scripts/prepare-sq2-el2-preboot.py','--output',parent,
              '--source',a.sources_root/'qebspil','--gnu-efi-source',a.sources_root/'qebspil-gnu-efi',
              '--dtc-source',a.sources_root/'qebspil-dtc','--venus-firmware',a.venus_firmware])
-        run([sys.executable,ROOT/'scripts/prepare-spx-slpi-efi.py',parent,child])
+        run([sys.executable,ROOT/'scripts/prepare-spx-slpi-efi.py',parent,slpi])
+        run([sys.executable,ROOT/'scripts/prepare-spx-wifi-mpss-efi.py',slpi,child])
         run(['make','-C',child,'CROSS_COMPILE='+a.cross_compile,'-j'+str(a.jobs)])
         efi = child/'out/qebspilaa64.efi'
     modules = a.output/'modules'; modules.mkdir()

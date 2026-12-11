@@ -721,21 +721,23 @@ class RescueInitPipelineIntegrationTests(unittest.TestCase):
 
         # Validate shell syntax and exact ordering in final initramfs /init!
         subprocess.run(['sh', '-n'], input=final_init, check=True, capture_output=True)
-        self.assertIn(b'if [ "$debug" = 1 ] && [ "$rescue" = 0 ]; then', final_init)
+        self.assertIn(b'if [ "$rescue" = 0 ]; then', final_init)
+        self.assertIn(b'/bin/spx-peripheral-boot > /logs/peripheral-boot.txt 2>&1 &', final_init)
+        self.assertNotIn(b'wifi-services > /logs/wifi-services-startup.txt 2>&1\n', final_init)
         self.assertIn(b'/bin/spx-rescue-session || true', final_init)
         self.assertIn(b'. /bin/spx-rescue-handoff', final_init)
-        # Disk discovery runs AFTER spx-typec-early and BEFORE wifi-services (so lte-unit-seed
-        # can read /media/esp/EFI/SPX/LTE/<uuid>.bin before rmtfs starts) and BEFORE rescue stop;
-        # Android mount and native-handoff come after!
+        # Disk discovery runs AFTER spx-typec-early and BEFORE async peripheral bring-up
+        # (so lte-unit-seed inside spx-peripheral-boot can read /media/esp/EFI/SPX/LTE/<uuid>.bin
+        # while Rescue Mode never blocks on Wi-Fi/MPSS/touch/sensors before entering its shell).
         self.assertLess(final_init.index(b'/bin/spx-typec-early'), final_init.index(b'. /bin/prepare-native-ssd'))
-        self.assertLess(final_init.index(b'. /bin/prepare-native-ssd'), final_init.index(b'wifi-services > /logs/wifi-services-startup.txt'))
+        self.assertLess(final_init.index(b'. /bin/prepare-native-ssd'), final_init.index(b'/bin/spx-peripheral-boot > /logs/peripheral-boot.txt 2>&1 &'))
         self.assertLess(final_init.index(b'. /bin/prepare-native-ssd'), final_init.index(b'/bin/spx-rescue-session'))
         self.assertIn(b'if [ "$ssd" = 1 ] && [ ! -f /run/sq2-ssd-device ]; then', final_init)
         self.assertLess(final_init.index(b'. /bin/spx-rescue-handoff'), final_init.index(b'mount -t erofs -o ro /dev/mapper/system_a /newroot'))
         self.assertLess(final_init.index(b'mount -t erofs -o ro /dev/mapper/system_a /newroot'), final_init.index(b'exec native-handoff /newroot'))
         # Normal boot shadow remains locked in the final initramfs!
         self.assertEqual(after['etc/shadow'][1], b'root:!:0:0:99999:7:::\n')
-        for req in ('bin/spx-wifi-tui', 'bin/wifi-tui', 'usr/libexec/sftp-server',
+        for req in ('bin/spx-peripheral-boot', 'bin/spx-wifi-tui', 'bin/wifi-tui', 'usr/libexec/sftp-server',
                     'bin/start-android', 'bin/continue-android',
                     'bin/spx-rescue-ssh', 'bin/spx-rescue-net', 'bin/spx-rescue-usb-gadget',
                     'bin/spx-rescue-session', 'bin/spx-rescue-shell', 'bin/spx-rescue-handoff'):

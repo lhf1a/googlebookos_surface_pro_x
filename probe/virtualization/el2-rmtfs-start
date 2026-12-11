@@ -16,7 +16,7 @@ for p in /sys/class/remoteproc/remoteproc*; do
         exit 1
     }
     expected=$(tr -d '\000' < "$dt/firmware-name") || exit 1
-    case "$expected" in */qcmpss8180.mbn) ;; *) exit 1;; esac
+    case "$expected" in */qcmpss8180.mbn|*/qcmpss8180_nm.mbn) ;; *) exit 1;; esac
     [ "$(cat "$p/firmware" 2>/dev/null)" = "$expected" ] || exit 1
     found=$((found + 1))
 done

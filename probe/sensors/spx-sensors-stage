@@ -28,8 +28,8 @@ cat > "$vendor/etc/permissions/spx-sensors.xml" <<'XML'
   <feature name="android.hardware.sensor.light" />
 </permissions>
 XML
-if [ -c /dev/fastrpc-sdsp ]; then
-    ln -s /sys/devices/soc0 "$source/rpc-root/socinfo"
+if [ -c /dev/fastrpc-sdsp ] && mkdir /run/spx-sensor-rpcd.lock 2>/dev/null; then
+    [ -L "$source/rpc-root/socinfo" ] || ln -s /sys/devices/soc0 "$source/rpc-root/socinfo" 2>/dev/null || true
     /bin/spx-sensor-rpcd -s -f /dev/fastrpc-sdsp -R "$source/rpc-root"         </dev/null >/logs/sensors-rpc.txt 2>&1 &
 fi
 echo SPX_SENSORS_STAGED
