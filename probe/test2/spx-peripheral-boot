@@ -56,7 +56,22 @@ if [ "$skip_wifi" = 0 ] && [ ! -e "$ESP_DIR/SPX-NO-WIFI-INIT" ]; then
                     wifi-services > "$LOGS_DIR/wifi-services-startup.txt" 2>&1 || true
                 fi
                 touch "$RUN_DIR/spx-rmtfs-ready" 2>/dev/null || true
-                timeout 40 modprobe ath10k_snoc >> "$LOGS_DIR/wifi-services-startup.txt" 2>&1 || true
+                if [ -n "$ROOT_PREFIX" ] || pidof rmtfs >/dev/null 2>&1; then
+                    timeout 20 modprobe ath10k_snoc >> "$LOGS_DIR/wifi-services-startup.txt" 2>&1 || true
+                    _wstep=0
+                    while [ "$_wstep" -lt 20 ]; do
+                        if [ -e "${ROOT_PREFIX}/sys/class/net/wlan0/phy80211" ] &&
+                           { [ -n "$ROOT_PREFIX" ] || pidof rmtfs >/dev/null 2>&1; }; then
+                            echo "SPX_PERIPHERAL_WIFI_READY" >> "$LOGS_DIR/wifi-services-startup.txt"
+                            break
+                        fi
+                        [ -n "$ROOT_PREFIX" ] && break
+                        sleep 1
+                        _wstep=$((_wstep + 1))
+                    done
+                else
+                    echo "SPX_PERIPHERAL_RMTFS_ABSENT_SKIP_WAIT" >> "$LOGS_DIR/wifi-services-startup.txt"
+                fi
                 touch "$RUN_DIR/spx-peripheral-wifi-done" 2>/dev/null || true
             ) &
             wifi_pid=$!

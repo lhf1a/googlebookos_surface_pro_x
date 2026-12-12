@@ -621,22 +621,23 @@ def optimize_boot_init(init):
     if sync_sensors_block in init:
         init = init.replace(sync_sensors_block, b'', 1)
 
-    # Ensure rmtfs completes libudev initialization before native-handoff
-    # over-mounts '/' (libudev chase() aborts with path_is_absolute if started
-    # after mount --move /newroot /). Bounded to 8s so a slow/missing modem
-    # never blocks reaching the Android desktop.
+    # Ensure rmtfs completes libudev initialization and ath10k_snoc exposes
+    # wlan0/phy80211 before native-handoff over-mounts '/' (libudev chase()
+    # aborts with path_is_absolute if started after mount --move /newroot /).
+    # Bounded to 35s and fast-exits immediately if rmtfs/MPSS is absent or
+    # Wi-Fi init is skipped, so a failing modem never blocks desktop boot.
     handoff_line = b'exec native-handoff /newroot\n'
     rmtfs_barrier = (
-        b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-rmtfs-ready ]; then\n'
-        b'    _rmtfs_wait=0\n'
-        b'    while [ ! -e /run/spx-rmtfs-ready ] && [ "$_rmtfs_wait" -lt 8 ]; do\n'
+        b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-peripheral-wifi-done ]; then\n'
+        b'    _wifi_wait=0\n'
+        b'    while [ ! -e /run/spx-peripheral-wifi-done ] && [ "$_wifi_wait" -lt 35 ]; do\n'
         b'        sleep 1\n'
-        b'        _rmtfs_wait=$((_rmtfs_wait + 1))\n'
+        b'        _wifi_wait=$((_wifi_wait + 1))\n'
         b'    done\n'
         b'fi\n'
         + handoff_line
     )
-    if handoff_line in init and b'spx-rmtfs-ready' not in init:
+    if handoff_line in init and b'spx-peripheral-wifi-done' not in init:
         require(init.count(handoff_line) == 1, 'Ambiguous native-handoff line')
         init = init.replace(handoff_line, rmtfs_barrier, 1)
 

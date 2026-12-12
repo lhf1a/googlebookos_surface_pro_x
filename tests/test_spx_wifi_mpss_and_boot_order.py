@@ -363,6 +363,8 @@ class RuntimeGuardsAndPeripheralBootTests(unittest.TestCase):
                 elif mode == "normal":
                     self.assertIn("wifi-services:", log_text)
                     self.assertIn("modprobe:ath10k_snoc", log_text)
+                    self.assertTrue((root / "run/spx-rmtfs-ready").exists())
+                    self.assertTrue((root / "run/spx-peripheral-wifi-done").exists())
                     # Second call is a no-op due to lockdir (produces no stdout)
                     res2 = subprocess.run(["sh", str(runner)], capture_output=True, text=True, env=env, check=True)
                     self.assertEqual(res2.stdout, "")
@@ -370,6 +372,7 @@ class RuntimeGuardsAndPeripheralBootTests(unittest.TestCase):
                     self.assertNotIn("wifi-services:", log_text)
                     self.assertNotIn("ath10k_snoc", log_text)
                     self.assertIn("SPX_PERIPHERAL_WIFI_SKIPPED", res.stdout)
+                    self.assertTrue((root / "run/spx-peripheral-wifi-done").exists())
 
     def test_rescue_net_skips_wifi_when_esp_marker_present(self):
         script = ROOT / "probe/rescue/spx-rescue-net"
