@@ -4,6 +4,19 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.0.3-pre2 (2026-12-12) *(Pre-release — Recommended ONLY for non-LTE / Wi-Fi-only Surface Pro X)*
+
+> **Audience**: This pre-release is intended **only for non-LTE (Wi-Fi-only, Model 2010 / `Surface_Pro_X_2010`) Surface Pro X devices**. **LTE devices already running `v1.0.2` cleanly do not need to update.**
+
+- **Fix Normal-Boot Wi-Fi Initialization Race on Non-LTE Model 2010 (`probe/test2/spx-peripheral-boot`, `scripts/disk_image.py`)**:
+  - In `v1.0.3-pre1`, the `8s` pre-`native-handoff` `/run/spx-rmtfs-ready` barrier could expire on slower SQ1 / Model 2010 boots before `rmtfs` finished `libudev` initialization and `ath10k_snoc` exposed `wlan0/phy80211`, causing `rmtfs` to abort after `/` over-mount (`path_is_absolute`) followed by an MPSS fatal error and missing `wlan0` (whereas `rescue -> start-android` worked normally).
+  - Keeps non-desktop peripheral bring-up parallel with storage/GPU/staging inside `spx-peripheral-boot`, verifies `pidof rmtfs` and `/sys/class/net/wlan0/phy80211` (up to `20s`, fast-exiting immediately if `rmtfs`/MPSS is absent or Wi-Fi init is skipped), and waits for `/run/spx-peripheral-wifi-done` (bounded to `35s`, `0s` in Rescue Mode or when Wi-Fi is skipped/MPSS absent) before `exec native-handoff /newroot`.
+- **Windows Same-Disk Dual-Boot Installer Fix (`tools/Install-GooglebookDualBoot.ps1`, `03bc36f`)**:
+  - Streams partition payloads into the verified unallocated gap on `\\.\PhysicalDriveN` before committing new GPT entries via `SetDriveLayout`, avoiding Windows 11 ARM64 `ERROR_NOT_READY` ("The device is not ready.") on newly created non-Windows GPT partition handles, and adds transient PnP retries in `OpenDevice`.
+- **Verification Scope**: Community-verified on **Surface Pro X SQ1 Wi-Fi-only (Model 2010)** that `v1.0.3-pre1` boots cleanly and that waiting for `rmtfs` + `wlan0/phy80211` prior to Android handoff restores normal-boot Wi-Fi (~21s); all host unit tests pass (`33/33`). Final normal-boot validation of the unified `v1.0.3-pre2` package on Model 2010 & SQ2 LTE is ready for testing.
+
+---
+
 ## v1.0.3-pre1 (2026-12-11) *(Pre-release — Recommended ONLY for non-LTE / Wi-Fi-only Surface Pro X)*
 
 > **Audience**: This pre-release is intended **only for non-LTE (Wi-Fi-only, Model 2010 / `Surface_Pro_X_2010`) Surface Pro X devices** (or users hitting early boot stalls on `v1.0.2`). **LTE devices already running `v1.0.2` cleanly do not need to update.**

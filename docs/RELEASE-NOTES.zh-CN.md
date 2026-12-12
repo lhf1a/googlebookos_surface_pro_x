@@ -4,6 +4,19 @@
 
 ---
 
+## v1.0.3-pre2 (2026-12-12) *（预发布版 — 仅推荐无 LTE / Wi-Fi 版 Surface Pro X 更新）*
+
+> **适用范围提示**：本预发布版**仅推荐无 LTE 的纯 Wi-Fi 版 Surface Pro X（Model 2010 / `Surface_Pro_X_2010`）**测试更新；**已在 `v1.0.2` 正常运行的 LTE 机型无需升级**。
+
+- **修复无 LTE Model 2010 正常启动 Wi-Fi 初始化竞态（`probe/test2/spx-peripheral-boot`、`scripts/disk_image.py`）**：
+  - 在 `v1.0.3-pre1` 中，`exec native-handoff /newroot` 前仅设置了 `8s` 的 `/run/spx-rmtfs-ready` 屏障；在 SQ1 / Model 2010 正常启动时，`wifi-services` + `rmtfs` + `ath10k_snoc` 尚未就绪即触发根挂载覆盖，导致 `rmtfs` 的 `libudev` 断言崩溃并引发 MPSS 致命错误及缺失 `wlan0`（而 `rescue -> start-android` 下 Wi-Fi 正常）。
+  - 保持外设初始化与存储/GPU/staging 在 `spx-peripheral-boot` 中并行执行，并在 `wifi-services` 后确认 `pidof rmtfs` 与 `/sys/class/net/wlan0/phy80211` 就绪（最长 `20s`；若 MPSS/`rmtfs` 缺失或跳过 Wi-Fi 则立即快速退出），在 `exec native-handoff /newroot` 前等待 `/run/spx-peripheral-wifi-done`（上限 `35s`，Rescue 模式或无 MPSS 时 `0s` 跳过）。
+- **修复 Windows 同盘双启动安装脚本写入报错（`tools/Install-GooglebookDualBoot.ps1`，`03bc36f`）**：
+  - 改为先校验未分配空间并向 `\\.\PhysicalDriveN` 顺序写入全部分区，再原子提交 GPT 分区表，规避 Windows 11 ARM64 新建非 Windows GPT 分区后报 `The device is not ready.`（`ERROR_NOT_READY`），并在 `OpenDevice` 中增加瞬态 PnP 重试。
+- **验证说明**：社区已在 **Surface Pro X SQ1 纯 Wi-Fi 版（Model 2010）** 实机确认 `v1.0.3-pre1` 可正常进桌面，且在切入 Android 前等待 `rmtfs` + `wlan0/phy80211` 就绪后正常开机 Wi-Fi 自动恢复并连网（约 21 秒）；全部主机单元测试（`33/33`）通过。
+
+---
+
 ## v1.0.3-pre1 (2026-12-11) *（预发布版 — 仅推荐无 LTE / Wi-Fi 版 Surface Pro X 更新）*
 
 > **适用范围提示**：本预发布版**仅推荐无 LTE 的纯 Wi-Fi 版 Surface Pro X（Model 2010 / `Surface_Pro_X_2010`）**或遭遇 `v1.0.2` 早期启动卡死的设备测试更新；**已在 `v1.0.2` 正常运行的 LTE 机型无需升级**。
