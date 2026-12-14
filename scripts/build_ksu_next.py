@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -190,6 +191,115 @@ def apply_to_kernel_source(kernel_dir, ksu_src_dir, tag, version_code):
         kc = kc[:idx] + 'source "drivers/kernelsu/Kconfig"\n' + kc[idx:]
         kconfig.write_text(kc, encoding='utf-8')
     return dst
+
+
+def patch_susfs_gcc13_compat(susfs_dir):
+    """Apply GCC 13 + ARM64 icache-flush compatibility fixes to a copied kernel/susfs tree."""
+    susfs_dir = Path(susfs_dir)
+    patched = []
+
+    pm_path = susfs_dir / 'patch_memory.c'
+    if pm_path.is_file():
+        pm_text = pm_path.read_text(encoding='utf-8')
+        new_pm = pm_text
+        new_pm = re.sub(
+            r'^#define ksu_flush_icache\(start, end\) caches_clean_inval_pou\s*$',
+            '#define ksu_flush_icache(start, end) caches_clean_inval_pou((start), (end))',
+            new_pm,
+            flags=re.M,
+        )
+        new_pm = re.sub(
+            r'^#define ksu_flush_icache\(start, end\) __flush_icache_range\s*$',
+            '#define ksu_flush_icache(start, end) __flush_icache_range((start), (end))',
+            new_pm,
+            flags=re.M,
+        )
+        if new_pm != pm_text:
+            pm_path.write_text(new_pm, encoding='utf-8')
+            patched.append('patch_memory.c')
+
+    sp_path = susfs_dir / 'sus_path.c'
+    if sp_path.is_file():
+        sp_text = sp_path.read_text(encoding='utf-8')
+        new_sp = sp_text.replace('struct path path = {0};', 'struct path path = {};')
+        if new_sp != sp_text:
+            sp_path.write_text(new_sp, encoding='utf-8')
+            patched.append('sus_path.c')
+
+    return patched
+
+
+def validate_susfs_ko_bytes(data, expected_release=None):
+    """Validate susfs_guard_lkm.ko is an AArch64 ELF module with matching vermagic."""
+    if not data:
+        raise ValueError('Empty susfs_guard_lkm.ko')
+    _assert_aarch64_elf(data, 'susfs_guard_lkm.ko')
+    magics = re.findall(rb'(?:^|\x00)vermagic=([^\x00]+)', data)
+    if not magics:
+        raise ValueError('susfs_guard_lkm.ko missing vermagic')
+    vermagic = magics[0].decode('ascii', errors='replace')
+    if expected_release and vermagic.split()[0] != expected_release:
+        raise ValueError(
+            f'susfs_guard_lkm.ko vermagic mismatch: got {vermagic!r}, expected {expected_release!r}'
+        )
+    return hashlib.sha256(data).hexdigest(), vermagic
+
+
+def build_susfs_guard_lkm(
+    ksu_src_dir,
+    kernel_build_dir,
+    cross_compile,
+    out_ko=None,
+    jobs=None,
+    expected_release=None,
+):
+    """Build susfs_guard_lkm.ko from KernelSU-Next kernel/susfs against a completed kernel build tree."""
+    ksu_src_dir = Path(ksu_src_dir)
+    susfs_src = ksu_src_dir / 'kernel' / 'susfs'
+    if not (susfs_src / 'Kbuild').is_file() and not (susfs_src / 'Makefile').is_file():
+        raise FileNotFoundError(f'KernelSU-Next susfs LKM source missing under {susfs_src}')
+    kernel_build_dir = Path(kernel_build_dir).resolve()
+    if not (kernel_build_dir / 'Makefile').is_file() and not (kernel_build_dir / '.config').is_file():
+        raise FileNotFoundError(f'Kernel build directory incomplete: {kernel_build_dir}')
+    if jobs is None:
+        jobs = max(1, (os.cpu_count() or 2) - 1)
+
+    with tempfile.TemporaryDirectory(prefix='spx-susfs-build-') as td:
+        work_dir = Path(td) / 'susfs'
+        shutil.copytree(
+            susfs_src,
+            work_dir,
+            ignore=shutil.ignore_patterns('*.o', '*.ko', '*.mod*', '.*.cmd', 'Module.symvers', 'modules.order'),
+        )
+        patched = patch_susfs_gcc13_compat(work_dir)
+        cmd = [
+            'make',
+            '-C', str(kernel_build_dir),
+            'M=' + str(work_dir),
+            'ARCH=arm64',
+            'CROSS_COMPILE=' + str(cross_compile),
+            'KBUILD_MODPOST_WARN=1',
+            '-j' + str(jobs),
+            'modules',
+        ]
+        subprocess.run(cmd, check=True)
+        ko_path = work_dir / 'susfs_guard_lkm.ko'
+        if not ko_path.is_file():
+            raise FileNotFoundError(f'susfs_guard_lkm.ko was not produced in {work_dir}')
+        data = ko_path.read_bytes()
+
+    sha, vermagic = validate_susfs_ko_bytes(data, expected_release=expected_release)
+    if out_ko is not None:
+        out_ko = Path(out_ko)
+        out_ko.parent.mkdir(parents=True, exist_ok=True)
+        out_ko.write_bytes(data)
+    return data, {
+        'sha256': sha,
+        'vermagic': vermagic,
+        'size': len(data),
+        'gcc13_patched': patched,
+        'path': str(out_ko) if out_ko is not None else None,
+    }
 
 
 def resolve_latest_ksu_next(

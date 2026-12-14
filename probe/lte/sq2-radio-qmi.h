@@ -22,6 +22,7 @@ using Bytes = std::vector<uint8_t>;
 inline unsigned le16(const uint8_t* p) { return p[0] | unsigned(p[1]) << 8; }
 inline unsigned le32(const uint8_t* p) { return le16(p) | le16(p+2) << 16; }
 inline void put16(Bytes& b, unsigned v) { b.push_back(v); b.push_back(v >> 8); }
+inline void put32(Bytes& b, unsigned v) { put16(b, v & 0xffffu); put16(b, (v >> 16) & 0xffffu); }
 inline void tlv(Bytes& b, uint8_t t, const Bytes& v) {
     if (v.size() > 65535) throw std::runtime_error("TLV size");
     b.push_back(t); put16(b, v.size()); b.insert(b.end(), v.begin(), v.end());
@@ -31,7 +32,7 @@ inline std::string hex(const Bytes& b) {
     for (auto x:b) { s+=digits[x>>4]; s+=digits[x&15]; } return s;
 }
 inline Bytes unhex(const std::string& s) {
-    if (s.size()%2 || s.size()>512) throw std::runtime_error("hex size");
+    if (s.size()%2 || s.size()>4096) throw std::runtime_error("hex size");
     Bytes b; int high=-1;
     for (char c:s) {
         int n=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
@@ -240,5 +241,176 @@ inline Io fileIo(Client& uim, unsigned command, unsigned file, const std::string
         io.data=Bytes(data.begin()+2,data.end());
     }
     io.success=true;return io;
+}
+
+// QMI UIM physical slot status (0x0047) and slot switching (0x0046).
+struct PhysicalSlot {
+    unsigned cardStatus=0; // QMI: 0=UNKNOWN, 1=ABSENT, 2=PRESENT
+    unsigned slotStatus=0; // QMI: 0=INACTIVE, 1=ACTIVE
+    unsigned logicalSlot=0; // 1-based logical slot when active
+    unsigned cardProtocol=0;
+    unsigned validNumApp=0;
+    bool isEuicc=false;
+    std::string iccid;
+    std::string atr;
+    std::string eid;
+};
+inline std::vector<PhysicalSlot> slotsStatus(const Response& r) {
+    if(r.error) throw std::runtime_error("UIM slots status error");
+    auto& b=r.get(0x10);
+    if(b.empty()) throw std::runtime_error("UIM slots status empty");
+    Cursor c{b};
+    unsigned count=c.u8();
+    if(count==0 || count>5) throw std::runtime_error("UIM physical slot count");
+    std::vector<PhysicalSlot> out(count);
+    for(unsigned i=0;i<count;++i) {
+        Bytes hdr=c.bytes(10);
+        out[i].cardStatus=le32(hdr.data());
+        out[i].slotStatus=le32(hdr.data()+4);
+        out[i].logicalSlot=hdr[8];
+        unsigned ilen=hdr[9];
+        if(ilen>20) throw std::runtime_error("UIM slot iccid length");
+        Bytes iccidRaw=c.bytes(ilen);
+        if(!iccidRaw.empty()) out[i].iccid=bcd(iccidRaw);
+    }
+    if(c.p!=b.size()) throw std::runtime_error("UIM slots status trailing bytes");
+    auto& info=r.get(0x11);
+    if(!info.empty()) {
+        Cursor ic{info};
+        unsigned icount=ic.u8();
+        if(icount>count) throw std::runtime_error("UIM slot info count");
+        for(unsigned i=0;i<icount;++i) {
+            Bytes ih=ic.bytes(6);
+            out[i].cardProtocol=le32(ih.data());
+            out[i].validNumApp=ih[4];
+            unsigned atrLen=ih[5];
+            Bytes atrRaw=ic.bytes(atrLen);
+            if(!atrRaw.empty()) out[i].atr=hex(atrRaw);
+            out[i].isEuicc=(ic.u8()!=0);
+        }
+        if(ic.p!=info.size()) throw std::runtime_error("UIM slot info trailing bytes");
+    }
+    auto& eid=r.get(0x12);
+    if(!eid.empty()) {
+        Cursor ec{eid};
+        unsigned ecount=ec.u8();
+        if(ecount>count) throw std::runtime_error("UIM slot eid count");
+        for(unsigned i=0;i<ecount;++i) {
+            unsigned elen=ec.u8();
+            if(elen>32) throw std::runtime_error("UIM slot eid length");
+            Bytes eraw=ec.bytes(elen);
+            if(!eraw.empty()) out[i].eid=hex(eraw);
+        }
+        if(ec.p!=eid.size()) throw std::runtime_error("UIM slot eid trailing bytes");
+    }
+    return out;
+}
+inline Bytes switchSlotRequest(uint8_t logicalSlot, uint32_t physicalSlot) {
+    if(logicalSlot==0 || physicalSlot==0 || physicalSlot>5) throw std::runtime_error("UIM switch slot bounds");
+    Bytes q, ps;
+    tlv(q, 0x01, {logicalSlot});
+    put32(ps, physicalSlot);
+    tlv(q, 0x02, ps);
+    return q;
+}
+
+// QMI UIM logical channels (0x0042 open, 0x003F close) and Send APDU (0x003B).
+inline Bytes openLogicalChannelRequest(uint8_t slot, const std::string& aidHex, int32_t p2=-1) {
+    if(slot==0 || slot>5) throw std::runtime_error("UIM logical channel slot");
+    Bytes q;
+    tlv(q, 0x01, {slot});
+    if(!aidHex.empty()) {
+        Bytes aid=unhex(aidHex);
+        if(aid.size()>255) throw std::runtime_error("UIM AID length");
+        Bytes v; v.push_back(uint8_t(aid.size())); v.insert(v.end(), aid.begin(), aid.end());
+        tlv(q, 0x10, v);
+    }
+    if(p2>=0) {
+        uint32_t fci=0;
+        switch(p2 & 0x0c) {
+            case 0x00: fci=3; break; // FCI
+            case 0x04: fci=1; break; // FCP
+            case 0x08: fci=2; break; // FMD
+            case 0x0c: fci=0; break; // NO_DATA
+        }
+        Bytes fv; put32(fv, fci);
+        tlv(q, 0x11, fv);
+    }
+    return q;
+}
+struct LogicalChannelResult {
+    int32_t channelId=0;
+    std::vector<uint8_t> selectResponse; // includes SW1, SW2
+    unsigned qmiError=0;
+};
+inline LogicalChannelResult openLogicalChannelResponse(const Response& r) {
+    LogicalChannelResult out;
+    out.qmiError=r.error;
+    auto& ch=r.get(0x10);
+    if(ch.size()==1) out.channelId=ch[0];
+    auto& sel=r.get(0x12);
+    if(!sel.empty()) {
+        unsigned n=sel[0];
+        if(1u+n>sel.size()) throw std::runtime_error("UIM select response length");
+        out.selectResponse.assign(sel.begin()+1, sel.begin()+1+n);
+    }
+    auto& sw=r.get(0x11);
+    if(sw.size()==2) {
+        out.selectResponse.push_back(sw[0]);
+        out.selectResponse.push_back(sw[1]);
+    }
+    return out;
+}
+inline Bytes closeLogicalChannelRequest(uint8_t slot, int32_t channelId) {
+    if(slot==0 || slot>5 || channelId<=0 || channelId>19) throw std::runtime_error("UIM close channel bounds");
+    Bytes q;
+    tlv(q, 0x01, {slot});
+    tlv(q, 0x11, {uint8_t(channelId)});
+    return q;
+}
+inline Bytes encodeApdu(int32_t cla, int32_t ins, int32_t p1, int32_t p2, int32_t p3,
+                        const std::string& dataHex, int32_t sessionId=0) {
+    if(cla<0||cla>255||ins<0||ins>255||p1<0||p1>255||p2<0||p2>255||p3<-1||p3>256||sessionId<0||sessionId>19)
+        throw std::runtime_error("APDU header bounds");
+    uint8_t effCla=uint8_t(cla);
+    if(sessionId>0) {
+        if(sessionId<4) effCla=uint8_t((effCla & 0xFCu) | uint8_t(sessionId));
+        else effCla=uint8_t((effCla & 0xF0u) | 0x40u | uint8_t(sessionId-4));
+    }
+    Bytes data=dataHex.empty()?Bytes{}:unhex(dataHex);
+    Bytes out{effCla, uint8_t(ins), uint8_t(p1), uint8_t(p2)};
+    if(!data.empty()) {
+        if(data.size()>255) throw std::runtime_error("APDU data length");
+        out.push_back(uint8_t(data.size()));
+        out.insert(out.end(), data.begin(), data.end());
+        if(p3>=0 && size_t(p3)!=data.size()) out.push_back(uint8_t(p3 & 0xff));
+    } else if(p3>=0) {
+        out.push_back(uint8_t(p3 & 0xff));
+    }
+    return out;
+}
+inline Bytes sendApduRequest(uint8_t slot, int32_t channelId, const Bytes& apdu) {
+    if(slot==0 || slot>5 || channelId<0 || channelId>19 || apdu.size()<4 || apdu.size()>261)
+        throw std::runtime_error("UIM send APDU bounds");
+    Bytes q, a;
+    tlv(q, 0x01, {slot});
+    put16(a, unsigned(apdu.size()));
+    a.insert(a.end(), apdu.begin(), apdu.end());
+    tlv(q, 0x02, a);
+    if(channelId>0) tlv(q, 0x10, {uint8_t(channelId)});
+    return q;
+}
+inline Io sendApduResponse(const Response& r) {
+    Io out;
+    if(r.error) return out;
+    auto& raw=r.get(0x10);
+    if(raw.size()<2) throw std::runtime_error("UIM APDU response length");
+    unsigned n=le16(raw.data());
+    if(2u+n!=raw.size() || n<2) throw std::runtime_error("UIM APDU response payload");
+    out.data.assign(raw.begin()+2, raw.begin()+2+n-2);
+    out.sw1=raw[2+n-2];
+    out.sw2=raw[2+n-1];
+    out.success=true;
+    return out;
 }
 } // namespace sq2

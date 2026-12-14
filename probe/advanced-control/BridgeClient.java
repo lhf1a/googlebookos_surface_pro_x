@@ -75,6 +75,13 @@ final class BridgeClient {
         boolean faceUnlockEnabled = true;
         boolean faceHalRunning;
         String faceIrRotation = "270";
+        boolean esimAvailable;
+        int esimActiveSlot;
+        int esimEuiccSlot;
+        String esimEid = "";
+        String esimSavedSlot = "physical";
+        boolean esimPhysPresent;
+        int esimCardApps;
     }
 
     static final class TouchImportResult {
@@ -108,6 +115,14 @@ final class BridgeClient {
         if (!bridgeDir.isDirectory()) {
             bridgeDir.mkdirs();
         }
+    }
+
+    File getBridgeDir() {
+        return bridgeDir;
+    }
+
+    String sendRawRequest(String requestBody, long timeoutMs) throws Exception {
+        return sendRequest(requestBody, timeoutMs);
     }
 
     Map<String, String> readSavedAppDrivers() throws Exception {
@@ -397,6 +412,26 @@ final class BridgeClient {
         state.faceHalRunning = "1".equals(map.get("face_hal_running"));
         String rot = map.getOrDefault("face_ir_rotation", "270");
         state.faceIrRotation = DriverPolicy.isValidRotation(rot) ? rot : "270";
+        state.esimAvailable = "1".equals(map.get("esim_available"));
+        try {
+            state.esimActiveSlot = Integer.parseInt(map.getOrDefault("esim_active_slot", "0"));
+        } catch (NumberFormatException e) {
+            state.esimActiveSlot = 0;
+        }
+        try {
+            state.esimEuiccSlot = Integer.parseInt(map.getOrDefault("esim_euicc_slot", "0"));
+        } catch (NumberFormatException e) {
+            state.esimEuiccSlot = 0;
+        }
+        state.esimEid = map.getOrDefault("esim_eid", "");
+        String savedSlot = map.getOrDefault("esim_saved_slot", "physical");
+        state.esimSavedSlot = "esim".equals(savedSlot) ? "esim" : "physical";
+        state.esimPhysPresent = "1".equals(map.get("esim_phys_present"));
+        try {
+            state.esimCardApps = Integer.parseInt(map.getOrDefault("esim_card_apps", "0"));
+        } catch (NumberFormatException e) {
+            state.esimCardApps = 0;
+        }
     }
 
     static final class FaceSelfCheckResult {

@@ -28,7 +28,44 @@ int main(int argc,char** argv) {
             assert(operatorText(unhex("2D4EFD567F5E3575")).empty());
             assert(operatorText(unhex("E4B8ADE59BBDE5B9BFE794B5"))=="中国广电");
             for(auto bad:{"00","C080","EDA080","F4908080","E4B8","FF"})assert(operatorText(unhex(bad)).empty());
-            puts("PASS QMI bounds, duplicate TLVs, SIM arrays/BCD, PLMN width, LTE signal and file request");return 0;
+            // Real Surface Pro X SQ2 dual-slot QMI_UIM_GET_SLOTS_STATUS (0x0047) payload:
+            // Physical Slot 1 (Nano-SIM, ABSENT, ACTIVE) + Physical Slot 2 (ST33J2M0 eUICC, PRESENT, INACTIVE)
+            Response sr;
+            sr.fields[0x10]=unhex("020100000001000000010002000000000000000100");
+            sr.fields[0x11]=unhex("02000000000000000200000000183B9F97C00A3FC7828031E073FE211F65D00234145B810F1801");
+            sr.fields[0x12]=unhex("02001089033023424310000000001516132641");
+            auto ps=slotsStatus(sr);
+            assert(ps.size()==2);
+            assert(ps[0].cardStatus==1 && ps[0].slotStatus==1 && ps[0].logicalSlot==1 && !ps[0].isEuicc && ps[0].eid.empty());
+            assert(ps[1].cardStatus==2 && ps[1].slotStatus==0 && ps[1].cardProtocol==2 && ps[1].isEuicc);
+            assert(ps[1].atr=="3B9F97C00A3FC7828031E073FE211F65D00234145B810F18");
+            assert(ps[1].eid=="89033023424310000000001516132641");
+            for(size_t n=0;n<sr.fields[0x10].size();n++) {
+                Response bad=sr; bad.fields[0x10].resize(n);
+                rejects([&]{slotsStatus(bad);});
+            }
+            assert(hex(switchSlotRequest(1,2))=="0101000102040002000000");
+            rejects([]{switchSlotRequest(0,1);}); rejects([]{switchSlotRequest(1,0);});
+            auto olcReq=openLogicalChannelRequest(1,"A0000005591010FFFFFFFF8900000100",0x00);
+            assert(hex(olcReq)=="0101000110110010A0000005591010FFFFFFFF890000010011040003000000");
+            Response olcResp;
+            olcResp.fields[0x10]={1};
+            olcResp.fields[0x11]={0x90,0x00};
+            olcResp.fields[0x12]={2,0x6f,0x00};
+            auto olc=openLogicalChannelResponse(olcResp);
+            assert(olc.channelId==1 && olc.selectResponse==Bytes({0x6f,0x00,0x90,0x00}));
+            assert(hex(closeLogicalChannelRequest(1,1))=="0101000111010001");
+            rejects([]{closeLogicalChannelRequest(1,0);});
+            assert(hex(encodeApdu(0x80,0xE2,0x91,0x00,0x03,"BF2000",1))=="81E2910003BF2000");
+            assert(hex(encodeApdu(0x00,0xC0,0x00,0x00,0x15,"",1))=="01C0000015");
+            assert(hex(encodeApdu(0x80,0xE2,0x91,0x00,0x00,"BF2000",1))=="81E2910003BF200000");
+            auto saReq=sendApduRequest(1,1,unhex("01C0000015"));
+            assert(hex(saReq)=="01010001020700050001C000001510010001");
+            Response saResp;
+            saResp.fields[0x10]=unhex("0400ABCD9000");
+            auto sa=sendApduResponse(saResp);
+            assert(sa.success && sa.sw1==0x90 && sa.sw2==0x00 && hex(sa.data)=="ABCD");
+            puts("PASS QMI bounds, duplicate TLVs, SIM arrays/BCD, PLMN width, LTE signal, file request, dual-slot and APDU");return 0;
         }
         if(argc!=2 || std::string(argv[1])!="probe")return 2;
         auto ports=discover();Client uim(ports.at(11)),nas(ports.at(3)),dms(ports.at(2));

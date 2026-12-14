@@ -1094,6 +1094,30 @@ public final class MainActivity extends Activity {
         View gapFace = new View(this);
         cardGroup.addView(gapFace, new LinearLayout.LayoutParams(-1, theme.dp(2)));
 
+        EsimStrings esimStr = new EsimStrings(
+                getResources().getConfiguration().getLocales().get(0));
+        String esimSummary = !loadedOnce && busy
+                ? str.loadingSummary()
+                : esimStr.homeSubtitle(
+                        bridgeState.esimAvailable,
+                        bridgeState.esimActiveSlot,
+                        bridgeState.esimEuiccSlot,
+                        bridgeState.esimPhysPresent,
+                        bridgeState.esimSavedSlot);
+        View esimRow = buildCategoryRow(
+                SettingsTheme.ICON_SIM,
+                theme.touchBadgeBg,
+                theme.touchBadgeFg,
+                esimStr.title(),
+                esimSummary,
+                4f,
+                4f,
+                () -> startActivity(new Intent(this, EsimActivity.class)));
+        cardGroup.addView(esimRow);
+
+        View gapEsim = new View(this);
+        cardGroup.addView(gapEsim, new LinearLayout.LayoutParams(-1, theme.dp(2)));
+
         View otaRow = buildCategoryRow(
                 SettingsTheme.ICON_UPDATE,
                 theme.otaBadgeBg,

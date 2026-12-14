@@ -1,0 +1,39 @@
+# Default SPX OMK injector scope (non-secret template; preserved on OTA once created).
+version = 1
+
+scoop = [
+  "io.github.vvb2060.keyattestation",
+  "com.google.android.gsf",
+  "com.google.android.gms",
+  "com.android.vending",
+  "com.eltavine.duckdetector",
+  "com.oplus.engineermode",
+  "com.google.ambient.streaming",
+]
+
+[main]
+enabled = true
+log_level = "info"
+attestation_generation_delay_ms = 0
+operation_start_delay_ms = 0
+
+[filter]
+enabled = true
+deny_packages = []
+block_android_package = true
+allow_unknown_package = false
+
+[filter.system_app_contexts]
+"com.oplus.engineermode" = "u:r:engineermode_app:s0"
+
+[intercept]
+get_security_level = true
+get_key_entry = true
+update_subcomponent = true
+list_entries = true
+delete_key = true
+grant = true
+ungrant = true
+get_number_of_entries = true
+list_entries_batched = true
+get_supplementary_attestation_info = true

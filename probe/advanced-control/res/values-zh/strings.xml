@@ -4,4 +4,6 @@
     <string name="settings_title">高级设置</string>
     <string name="settings_summary">Vulkan、性能、触摸、调试与系统更新</string>
     <string name="ota_settings_title">系统更新</string>
+    <string name="esim_settings_title">SIM 与 eSIM</string>
+    <string name="esim_settings_summary">切换实体 Nano-SIM / 内置 eSIM 卡槽并管理配置文件</string>
 </resources>

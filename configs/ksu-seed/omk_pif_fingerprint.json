@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "model": "Pixel 10 Pro XL",
+  "product": "mustang_beta",
+  "manufacturer": "Google",
+  "fingerprint": "google/mustang_beta/mustang:CANARY/ZP11.261016.008/16754936:user/release-keys",
+  "brand": "google",
+  "device": "mustang",
+  "release": "CANARY",
+  "id": "ZP11.261016.008",
+  "incremental": "16754936",
+  "build_type": "user",
+  "tags": "release-keys",
+  "security_patch": "2026-11-05",
+  "device_initial_sdk_int": 36
+}

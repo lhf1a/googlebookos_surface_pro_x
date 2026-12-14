@@ -24,6 +24,7 @@ TOUCH_TAP_TOOL="${SPX_AC_TAP_TOOL:-/bin/touch-tap-profile}"
 TOUCH_READY_TOOL="${SPX_AC_READY_TOOL:-/bin/touch-framework-ready}"
 TOUCH_STORE="$DATA_ROOT/data/vendor/sq2-touch-calibration"
 FACE_CLI_BIN="${SPX_AC_FACE_CLI:-}"
+ESIM_CLI_BIN="${SPX_AC_ESIM_CLI:-}"
 DROPBEAR_BIN="${SPX_AC_DROPBEAR_BIN:-dropbear}"
 DROPBEARKEY_BIN="${SPX_AC_DROPBEARKEY_BIN:-dropbearkey}"
 MKPASSWD_BIN="${SPX_AC_MKPASSWD_BIN:-mkpasswd}"
@@ -1641,6 +1642,138 @@ read_hall_and_face_snapshot() {
     _face_hal_running="$(read_face_hal_running)"
 }
 
+resolve_esim_cli_bin() {
+    if [ -n "$ESIM_CLI_BIN" ] && [ -x "$ESIM_CLI_BIN" ]; then
+        printf '%s' "$ESIM_CLI_BIN"
+        return 0
+    fi
+    if [ -x /bin/spx-esim-cli ]; then
+        printf '%s' "/bin/spx-esim-cli"
+        return 0
+    fi
+    return 1
+}
+
+run_esim_cli() {
+    _esim_to="$1"
+    shift
+    _esim_bin="$(resolve_esim_cli_bin 2>/dev/null || true)"
+    [ -n "$_esim_bin" ] || return 127
+    run_with_timeout "$_esim_to" "$_esim_bin" "$@"
+}
+
+validate_iccid() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    _len="${#1}"
+    [ "$_len" -ge 10 ] && [ "$_len" -le 20 ]
+}
+
+validate_sim_slot_mode() {
+    case "$1" in
+        physical|esim) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+validate_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) [ "${#1}" -le 18 ] ;;
+    esac
+}
+
+validate_hex_str() {
+    case "$1" in
+        ''|*[!0-9a-fA-F]*) return 1 ;;
+        *) [ "${#1}" -le 256 ] ;;
+    esac
+}
+
+read_saved_sim_slot() {
+    _ss_file="$STORE/sim_slot"
+    if [ -f "$_ss_file" ] && [ ! -L "$_ss_file" ]; then
+        _ss_val="$(head -n 1 "$_ss_file" 2>/dev/null | tr -d '\r\n ')"
+        if validate_sim_slot_mode "$_ss_val"; then
+            printf '%s' "$_ss_val"
+            return 0
+        fi
+    fi
+    printf '%s' "physical"
+}
+
+restore_sim_slot_on_boot() {
+    if is_rescue_boot; then
+        return 0
+    fi
+    _saved_slot="$(read_saved_sim_slot)"
+    [ "$_saved_slot" = "esim" ] || return 0
+    [ -n "$ESIM_CLI_BIN" ] || [ -f "$RUN_DIR/lte-unit-seeded" ] || return 0
+    resolve_esim_cli_bin >/dev/null 2>&1 || return 0
+    _st_json="$(run_esim_cli 10 status 2>/dev/null | tr -d '\r\n' || true)"
+    _es_euicc="$(json_num_field "$_st_json" "euicc_slot")"
+    _es_active="$(json_num_field "$_st_json" "active_physical_slot")"
+    if [ -n "$_es_euicc" ] && [ "$_es_euicc" -gt 0 ] && [ "$_es_active" != "$_es_euicc" ]; then
+        run_esim_cli 15 switch-slot "$_es_euicc" >/dev/null 2>&1 || true
+    fi
+}
+
+read_esim_snapshot() {
+    _esim_avail=0
+    _esim_active=0
+    _esim_euicc=0
+    _esim_eid=""
+    _esim_saved="$(read_saved_sim_slot)"
+    _esim_phys_present=0
+    _esim_card_apps=0
+    if is_rescue_boot; then
+        return 0
+    fi
+    if [ -z "$ESIM_CLI_BIN" ] && [ ! -f "$RUN_DIR/lte-unit-seeded" ]; then
+        return 0
+    fi
+    if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+        return 0
+    fi
+    _es_json="$(run_esim_cli 6 status 2>/dev/null | tr -d '\r\n' || true)"
+    [ -n "$_es_json" ] || return 0
+    _es_euicc="$(json_num_field "$_es_json" "euicc_slot")"
+    _es_active="$(json_num_field "$_es_json" "active_physical_slot")"
+    _es_eid="$(json_str_field "$_es_json" "euicc_eid")"
+    _es_apps="$(json_num_field "$_es_json" "card_apps")"
+    [ -n "$_es_euicc" ] && _esim_euicc="$_es_euicc"
+    [ -n "$_es_active" ] && _esim_active="$_es_active"
+    [ -n "$_es_eid" ] && _esim_eid="$_es_eid"
+    [ -n "$_es_apps" ] && _esim_card_apps="$_es_apps"
+    if [ "$_esim_euicc" -gt 0 ]; then
+        _esim_avail=1
+    fi
+    case "$_es_json" in
+        *'"physical_slot":1,"card_state":"present"'*) _esim_phys_present=1 ;;
+    esac
+}
+
+sync_esim_settings_tile() {
+    _set_user="$1"
+    _set_avail="$2"
+    validate_user "$_set_user" || return 0
+    _set_mark="$RUN_DIR/spx-esim-tile-state.$_set_user"
+    _set_prev=""
+    [ -r "$_set_mark" ] && _set_prev="$(head -n 1 "$_set_mark" 2>/dev/null | tr -d '\r\n ' || true)"
+    [ "$_set_prev" = "$_set_avail" ] && return 0
+    if [ "$_set_avail" = "1" ]; then
+        if android pm enable --user "$_set_user" "$PKG/.EsimSettingsTile" >/dev/null 2>&1; then
+            printf '1\n' > "$_set_mark" 2>/dev/null || true
+        fi
+    else
+        if android pm disable-user --user "$_set_user" "$PKG/.EsimSettingsTile" >/dev/null 2>&1; then
+            printf '0\n' > "$_set_mark" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
 publish_file() {
     _dir="$1"
     _name="$2"
@@ -1800,6 +1933,7 @@ publish_state() {
     _avf_vpn_active="$(read_avf_vpn_active)"
     read_lower_usb_snapshot
     read_hall_and_face_snapshot
+    read_esim_snapshot
 
     _body="bridge_version=1
 vulkan_available=$_vk_avail
@@ -1856,8 +1990,18 @@ face_ir_available=$_face_avail
 face_unlock_enabled=$_face_enabled
 face_hal_running=$_face_hal_running
 face_ir_rotation=$_face_rot
+esim_available=$_esim_avail
+esim_active_slot=$_esim_active
+esim_euicc_slot=$_esim_euicc
+esim_eid=$_esim_eid
+esim_saved_slot=$_esim_saved
+esim_phys_present=$_esim_phys_present
+esim_card_apps=$_esim_card_apps
 "
     publish_file "$_dir" "state" "$_body"
+    if [ -n "${active_user:-}" ]; then
+        sync_esim_settings_tile "$active_user" "$_esim_avail" || true
+    fi
 }
 
 send_reply() {
@@ -2721,6 +2865,217 @@ handle_request() {
             publish_state "$_dir" || true
             send_reply "$_dir" "$_nonce" "OK" "self_test=pass;ov7251=$_face_avail;hal_running=$_face_hal_running;lid_state=$_lid_state;ssam=$_ssam_state;ir_bench=$_bench;proc_p50_ms=${_bench_p50:-na};last_roi_mean=${_bench_mean:-na}"
             ;;
+        esim-status)
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 10 status 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_status_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            publish_state "$_dir" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-switch-slot)
+            _mode="$(sed -n '3p' "$TMP_REQ" | tr -d '\r')"
+            if ! validate_sim_slot_mode "$_mode"; then
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_slot_mode"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _st="$(run_esim_cli 10 status 2>/dev/null | tr -d '\r\n' || true)"
+            _euicc_slot="$(json_num_field "$_st" "euicc_slot")"
+            if [ "$_mode" = "esim" ]; then
+                if [ -z "$_euicc_slot" ] || [ "$_euicc_slot" -le 0 ]; then
+                    send_reply "$_dir" "$_nonce" "ERROR" "euicc_slot_unavailable"
+                    return 0
+                fi
+                _target_slot="$_euicc_slot"
+            else
+                _target_slot="1"
+            fi
+            _eout="$(run_esim_cli 20 switch-slot "$_target_slot" 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_switch_failed"
+                return 0
+            fi
+            write_atomic_file "$STORE/sim_slot" 600 "$_mode" || true
+            sync 2>/dev/null || true
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            publish_state "$_dir" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-chip-info)
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 15 chip-info 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_chip_info_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-list-profiles)
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 20 list-profiles 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_list_profiles_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-enable-profile|esim-disable-profile|esim-delete-profile)
+            _iccid="$(sed -n '3p' "$TMP_REQ" | tr -d '\r')"
+            if ! validate_iccid "$_iccid"; then
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_iccid"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _sub="${_cmd#esim-}"
+            _eout="$(run_esim_cli 30 "$_sub" "$_iccid" 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_profile_op_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            publish_state "$_dir" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-set-nickname)
+            _iccid="$(sed -n '3p' "$TMP_REQ" | tr -d '\r')"
+            _nick="$(sed -n '4p' "$TMP_REQ" | tr -d '\r')"
+            if ! validate_iccid "$_iccid" || [ "${#_nick}" -gt 64 ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_arguments"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 20 set-nickname "$_iccid" "$_nick" 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_set_nickname_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-list-notifications)
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 20 list-notifications 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_list_notifications_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-retrieve-notification|esim-remove-notification)
+            _seq="$(sed -n '3p' "$TMP_REQ" | tr -d '\r')"
+            if ! validate_uint "$_seq"; then
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_seq"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _sub="${_cmd#esim-}"
+            _eout="$(run_esim_cli 20 "$_sub" "$_seq" 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_notification_op_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-download-init)
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 20 download-init 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_download_init_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-download-auth|esim-download-prepare|esim-download-load-bpp)
+            _ein="$_dir/esim_in"
+            if [ ! -f "$_ein" ] || [ -L "$_ein" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_input_missing"
+                return 0
+            fi
+            _esize="$(stat -c %s "$_ein" 2>/dev/null || echo 9999999)"
+            _emax=65536
+            _eto=45
+            if [ "$_cmd" = "esim-download-load-bpp" ]; then
+                _emax=524288
+                _eto=180
+            fi
+            if [ "$_esize" -le 0 ] || [ "$_esize" -gt "$_emax" ]; then
+                rm -f "$_ein" 2>/dev/null || true
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_input_size"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                rm -f "$_ein" 2>/dev/null || true
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _sub="${_cmd#esim-}"
+            _eout="$(run_esim_cli "$_eto" "$_sub" "$_ein" 2>/dev/null || true)"
+            rm -f "$_ein" 2>/dev/null || true
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_download_step_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            if [ "$_cmd" = "esim-download-load-bpp" ]; then
+                publish_state "$_dir" || true
+            fi
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
+        esim-cancel-session)
+            _tx="$(sed -n '3p' "$TMP_REQ" | tr -d '\r')"
+            _reason="$(sed -n '4p' "$TMP_REQ" | tr -d '\r')"
+            if ! validate_hex_str "$_tx" || ! validate_uint "$_reason"; then
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_arguments"
+                return 0
+            fi
+            if ! resolve_esim_cli_bin >/dev/null 2>&1; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cli_missing"
+                return 0
+            fi
+            _eout="$(run_esim_cli 20 cancel-session "$_tx" "$_reason" 2>/dev/null || true)"
+            if [ -z "$_eout" ]; then
+                send_reply "$_dir" "$_nonce" "ERROR" "esim_cancel_failed"
+                return 0
+            fi
+            publish_file "$_dir" "esim_result" "$_eout" || true
+            send_reply "$_dir" "$_nonce" "OK"
+            ;;
         *)
             send_reply "$_dir" "$_nonce" "ERROR" "unknown_command"
             ;;
@@ -2733,6 +3088,7 @@ restore_touch_disabled_on_boot || true
 restore_debug_settings_on_boot || true
 restore_hall_lid_on_boot || true
 restore_face_settings_on_boot || true
+restore_sim_slot_on_boot || true
 
 active_user=""
 state_sent=0
@@ -2750,6 +3106,10 @@ while true; do
     fi
 
     if [ -n "$active_user" ]; then
+        if [ ! -f "$RUN_DIR/spx-esim-tile-state.$active_user" ]; then
+            read_esim_snapshot
+            sync_esim_settings_tile "$active_user" "$_esim_avail" || true
+        fi
         files="$DATA_ROOT/data/user_de/$active_user/$PKG/files"
         if [ -d "$files" ] && [ ! -L "$files" ]; then
             if [ "$state_sent" = 0 ]; then

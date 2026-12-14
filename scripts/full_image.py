@@ -855,6 +855,31 @@ def install_display_compat(records, bodies):
 
 
 _EVENT_WAIT_CACHE = {}
+_SUSFS_CTL_CACHE = {}
+BOOT_CMDLINE_OLD = (
+    b'androidboot.selinux=permissive '
+    b'androidboot.verifiedbootstate=orange '
+    b'androidboot.vbmeta.device_state=unlocked'
+)
+BOOT_CMDLINE_NEW = (
+    b'androidboot.verifiedbootstate=green '
+    b'androidboot.vbmeta.device_state=locked '
+    b'androidboot.flash.locked=1'
+)
+PROC_RBIND_LINE = b'for name in dev proc sys; do mount --rbind /$name /newroot/$name || fail "$name-bind"; done\n'
+PROC_HIDEPID_LINE = (
+    b'mount -o remount,hidepid=invisible,gid=3009 /newroot/proc 2>/dev/null || '
+    b'mount -o remount,hidepid=2,gid=3009 /newroot/proc 2>/dev/null || true\n'
+)
+KSU_SEED_DIR = ROOT / 'configs/ksu-seed'
+KSU_SEED_FILES = (
+    ('omk_injector.toml', 0o100644),
+    ('omk_pif_fingerprint.json', 0o100644),
+    ('hma_default.json', 0o100644),
+    ('10_spx_susfs.sh', 0o100755),
+    ('10_spx_susfs_late.sh', 0o100755),
+    ('20_spx_hardening.sh', 0o100755),
+)
 EVENT_WATCHER_HELPERS = (
     'cover-input-watch',
     'bluetooth-input-watch',
@@ -892,6 +917,140 @@ def build_event_wait(output=None):
         built = _compile(Path(td) / 'spx-event-wait')
     _EVENT_WAIT_CACHE[cache_key] = built
     return built
+
+
+def build_susfs_ctl(output=None):
+    """Cross-compile static AArch64 probe/test2/spx-susfs-ctl.c deterministically."""
+    src = ROOT / 'probe/test2/spx-susfs-ctl.c'
+    cc = os.environ.get('SPX_SUSFS_CTL_CROSS_CC', os.environ.get('SPX_EVENT_WAIT_CROSS_CC', 'aarch64-linux-gnu-gcc'))
+    src_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+    cache_key = (cc, src_hash)
+    if output is None and cache_key in _SUSFS_CTL_CACHE:
+        return _SUSFS_CTL_CACHE[cache_key]
+
+    def _compile(out_path):
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, SOURCE_DATE_EPOCH='0')
+        subprocess.run([
+            cc, '-std=c11', '-static', '-Os', '-Wall', '-Wextra', '-Werror',
+            '-Wl,--build-id=none', '-frandom-seed=spx-susfs-ctl',
+            f'-ffile-prefix-map={ROOT}=/src',
+            str(src), '-o', str(out_path),
+        ], env=env, check=True)
+        return out_path.read_bytes()
+
+    if output is not None:
+        return _compile(output)
+    with tempfile.TemporaryDirectory(prefix='spx-susfs-ctl-') as td:
+        built = _compile(Path(td) / 'spx-susfs-ctl')
+    _SUSFS_CTL_CACHE[cache_key] = built
+    return built
+
+
+def apply_boot_hardening(bodies):
+    """Align initramfs /run/android-cmdline and /newroot/proc hidepid with Android standards."""
+    init = bodies.get('init', b'')
+    changed = False
+    cmdline_hardened = False
+    proc_hidepid = False
+    if BOOT_CMDLINE_OLD in init:
+        init = init.replace(BOOT_CMDLINE_OLD, BOOT_CMDLINE_NEW, 1)
+        cmdline_hardened = True
+        changed = True
+    elif BOOT_CMDLINE_NEW in init:
+        cmdline_hardened = True
+    if PROC_RBIND_LINE in init:
+        if PROC_HIDEPID_LINE not in init:
+            init = init.replace(PROC_RBIND_LINE, PROC_RBIND_LINE + PROC_HIDEPID_LINE, 1)
+            changed = True
+        proc_hidepid = True
+    if changed:
+        subprocess.run(['sh', '-n'], input=init, check=True, capture_output=True)
+        bodies['init'] = init
+    return {'cmdline_hardened': cmdline_hardened, 'proc_hidepid': proc_hidepid}
+
+
+def prepare_ksu_seed(private=None, susfs_ko_bytes=None, keybox_xml=None, susfs_ctl_bytes=None):
+    """Collect portable KSU hardening seed files, susfsctl, optional SUSFS LKM, and private keybox."""
+    payload = {}
+    modes = {}
+    for name, mode in KSU_SEED_FILES:
+        src = KSU_SEED_DIR / name
+        require(src.is_file(), 'Missing KSU seed file: ' + str(src))
+        raw = src.read_bytes().replace(b'\r\n', b'\n')
+        if name.endswith('.sh'):
+            subprocess.run(['sh', '-n'], input=raw, check=True, capture_output=True)
+        elif name.endswith('.json'):
+            json.loads(raw.decode('utf-8'))
+        payload[name] = raw
+        modes[name] = mode
+
+    ctl = susfs_ctl_bytes if susfs_ctl_bytes is not None else build_susfs_ctl()
+    require(ctl[:4] == b'\x7fELF', 'spx-susfs-ctl must be an ELF binary')
+    payload['spx-susfs-ctl'] = ctl
+    modes['spx-susfs-ctl'] = 0o100755
+
+    if susfs_ko_bytes is not None:
+        require(susfs_ko_bytes[:4] == b'\x7fELF', 'susfs_guard_lkm.ko must be an ELF module')
+        payload['susfs_guard_lkm.ko'] = susfs_ko_bytes
+        modes['susfs_guard_lkm.ko'] = 0o100644
+
+    keybox_source = None
+    kb_path = Path(keybox_xml) if keybox_xml else None
+    if kb_path is None and private is not None:
+        cand = Path(private) / 'ksu-modules' / 'keybox.xml'
+        if cand.is_file():
+            kb_path = cand
+    if kb_path is not None:
+        require(kb_path.is_file(), 'Private keybox.xml not found: ' + str(kb_path))
+        kb_bytes = kb_path.read_bytes()
+        require(b'<AndroidAttestation>' in kb_bytes, 'Invalid keybox.xml (missing <AndroidAttestation>)')
+        payload['keybox.xml'] = kb_bytes
+        modes['keybox.xml'] = 0o100600
+        keybox_source = str(kb_path)
+
+    return {
+        'files': payload,
+        'modes': modes,
+        'meta': {
+            'files': sorted(payload.keys()),
+            'susfs_ctl_sha256': _sha256(ctl),
+            'susfs_lkm_bundled': susfs_ko_bytes is not None,
+            'private_keybox_bundled': keybox_source is not None,
+        },
+    }
+
+
+def install_ksu_seed(records, bodies, ksu_seed):
+    """Bundle /etc/sq2-ksu-seed/ files into initramfs and ensure sq2-ksu-modules-boot is wired."""
+    if not ksu_seed:
+        return []
+    files = ksu_seed.get('files') if isinstance(ksu_seed, dict) and 'files' in ksu_seed else ksu_seed
+    modes = ksu_seed.get('modes', {}) if isinstance(ksu_seed, dict) else {}
+    if not files:
+        return []
+    init = bodies['init']
+    require(init.count(ANCHOR) == 1 and init.count(KSU_MODULES_HOOK) <= 1,
+            'Unknown KSU seed boot handoff')
+    if KSU_MODULES_HOOK not in init:
+        init = init.replace(ANCHOR, KSU_MODULES_HOOK + ANCHOR)
+        bodies['init'] = init
+    if 'bin/sq2-ksu-modules-boot' not in bodies:
+        helper = (ROOT / 'probe/test2/sq2-ksu-modules-boot').read_bytes().replace(b'\r\n', b'\n')
+        subprocess.run(['sh', '-n'], input=helper, check=True, capture_output=True)
+        bodies['bin/sq2-ksu-modules-boot'] = helper
+        records['bin/sq2-ksu-modules-boot'] = new_record(0o100755)
+    installed = []
+    for name, body in sorted(files.items()):
+        require(body and '/' not in name and name not in ('.', '..'),
+                'Invalid KSU seed file name: ' + name)
+        rel = 'etc/sq2-ksu-seed/' + name
+        mode = modes.get(name, 0o100755 if name.endswith('.sh') or name == 'spx-susfs-ctl' else 0o100644)
+        bodies[rel] = body
+        records[rel] = new_record(mode)
+        installed.append(rel)
+    return installed
 
 
 def install_powerhint(records, bodies):
@@ -979,7 +1138,7 @@ def install_userdata_growth(records, bodies, compiled_resize=None):
 
 def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modules=None, camera=None, sensors=None, anonymous=False,
                      runtime_replacements=None, graphics_inputs=None, suspend=None, compiled_helpers=None, typec=None, gnss=None, face=None, ksu_userspace=None,
-                     ota_version=None, source_commit=None, super_sha256='', vendor_build_prop=None):
+                     ota_version=None, source_commit=None, super_sha256='', vendor_build_prop=None, ksu_seed=None):
     runtime = private/'full-image-runtime'
     records = json.loads((runtime/'records.json').read_text())
     bodies = {name: b'' if rec[1][1] & 0o170000 == 0o040000 else (runtime/'files'/name).read_bytes()
@@ -1161,6 +1320,7 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
     apply(bodies)
     from full_image_home import apply as apply_home
     apply_home(records, bodies, new_record)
+    apply_boot_hardening(bodies)
     install_default_wallpaper(private, records, bodies)
     if ksu_modules is None and graphics == 'hybrid':
         priv_df = private / 'ksu-modules' / 'device_faker.zip'
@@ -1173,6 +1333,8 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
         install_ksu_userspace(records, bodies, ksu_userspace)
     if ksu_modules:
         install_ksu_modules(records, bodies, ksu_modules)
+    if ksu_seed:
+        install_ksu_seed(records, bodies, ksu_seed)
     install_userdata_growth(records, bodies, compiled_helpers.get('bin/resize-userdata-partition'))
     if camera is not None:
         from full_image_camera import install
@@ -1333,6 +1495,9 @@ def build(args, compile_kernel):
     kernel_build_dir = None
     kernel_cross = None
     ksu_next_info = None
+    df_gpu_vfs_builtin_meta = None
+    susfs_ko_bytes = None
+    susfs_lkm_meta = None
     patch_report = None
     if args.kernel_mode=='source' and not reuse:
         source=private/'kernel-6.18/source'
@@ -1356,6 +1521,18 @@ def build(args, compile_kernel):
                 ksu_next_info['src_dir'],
                 tag=ksu_next_info['tag'],
                 version_code=ksu_next_info['version_code'],
+            )
+        if not getattr(args, 'skip_device_faker', False) and not getattr(args, 'skip_df_gpu_vfs_builtin', False):
+            from build_device_faker_fork import (
+                apply_df_gpu_vfs_to_kernel_source,
+                resolve_device_faker_source,
+            )
+            df_src = resolve_device_faker_source(
+                explicit_src=getattr(args, 'device_faker_src', None),
+            )
+            df_gpu_vfs_builtin_meta = apply_df_gpu_vfs_to_kernel_source(
+                extracted / 'kernel',
+                df_src,
             )
         for patch in sorted((ROOT/'patches/spx-portable-boot').glob('*.patch')):
             run(['patch','--batch','--forward','--fuzz=0','-p1','-i',patch],
@@ -1409,6 +1586,16 @@ def build(args, compile_kernel):
              '--external-sources',extracted/'external','--config',DEFAULT_KERNEL_CONFIG,
              '--build-dir',build_dir,'--output',compiled,'--cross-compile',cross,
              '--jobs',str(args.jobs),'--build-only'])
+        if ksu_next_info and not getattr(args, 'skip_susfs_lkm', False):
+            from build_ksu_next import build_susfs_guard_lkm
+            susfs_ko_bytes, susfs_lkm_meta = build_susfs_guard_lkm(
+                ksu_next_info['src_dir'],
+                build_dir,
+                cross,
+                out_ko=args.output / 'susfs_guard_lkm.ko',
+                jobs=args.jobs,
+                expected_release=policy()['kernel_release'],
+            )
     if camera is not None and compiled and not reuse:
         from full_image_camera import rebuild_modules
         rebuild_modules(camera, extracted/'kernel', build_dir, args.output, cross, run)
@@ -1479,6 +1666,7 @@ def build(args, compile_kernel):
     ksu_modules = {}
     ksu_modules_meta = None
     device_faker_meta = None
+    ksu_seed = None
     if args.graphics == 'hybrid':
         from build_ksu_modules import resolve_default_ksu_modules
         ksu_modules, ksu_modules_meta = resolve_default_ksu_modules(
@@ -1490,10 +1678,23 @@ def build(args, compile_kernel):
             skip_device_faker=bool(getattr(args, 'skip_device_faker', False)),
             device_faker_zip=getattr(args, 'device_faker_zip', None),
             device_faker_src=getattr(args, 'device_faker_src', None),
+            skip_keymint=bool(getattr(args, 'skip_keymint', False)),
+            keymint_zip=getattr(args, 'keymint_zip', None),
+            skip_hma_oss=bool(getattr(args, 'skip_hma_oss', False)),
+            hma_oss_zip=getattr(args, 'hma_oss_zip', None),
+            skip_fusehide=bool(getattr(args, 'skip_fusehide', False)),
+            fusehide_zip=getattr(args, 'fusehide_zip', None),
             kernel_dir=kernel_build_dir,
             cross_compile=kernel_cross,
         )
         device_faker_meta = ksu_modules_meta.get('device_faker_fork')
+        if not getattr(args, 'skip_ksu_seed', False):
+            ksu_seed = prepare_ksu_seed(
+                private=private,
+                susfs_ko_bytes=susfs_ko_bytes,
+                keybox_xml=getattr(args, 'keybox_xml', None),
+                susfs_ctl_bytes=compiled_helpers.get('etc/sq2-ksu-seed/spx-susfs-ctl'),
+            )
     # Both prebuilt and source default builds must contain the accepted sleep
     # fix. Source mode selects this build's module, never a same-release donor.
     from full_image_suspend import load as load_suspend
@@ -1538,6 +1739,7 @@ def build(args, compile_kernel):
         graphics=args.graphics,
         ksu_modules=ksu_modules,
         ksu_userspace=ksu_next_info,
+        ksu_seed=ksu_seed,
         camera=camera,
         sensors=sensors,
         suspend=suspend,
@@ -1621,6 +1823,9 @@ def build(args, compile_kernel):
         suspend_module_source=('matched-incremental-rebuild' if reuse else 'fresh-compiled') if compiled else 'image-paired-prebuilt',
         ksu_next=({k: str(v) if isinstance(v, Path) else v for k, v in ksu_next_info.items() if not k.endswith('_bytes')} if ksu_next_info else None),
         ksu_modules=ksu_modules_meta,
+        ksu_seed=(ksu_seed['meta'] if ksu_seed else None),
+        df_gpu_vfs_builtin=df_gpu_vfs_builtin_meta,
+        susfs_lkm=susfs_lkm_meta,
         device_faker_fork=device_faker_meta,
         sensors_enabled=sensors is not None,
         wifi_mpss=(

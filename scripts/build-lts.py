@@ -180,8 +180,12 @@ def compile_kernel(args, selected=None):
         fresh(build)
         (build / '.config').write_bytes(config)
     fresh(output)
+    build_user = os.environ.get('KBUILD_BUILD_USER', 'build-user')
+    build_host = os.environ.get('KBUILD_BUILD_HOST', 'build-host')
     command = ['make', '-C', str(source), 'O=' + str(build), 'ARCH=arm64',
-               'CROSS_COMPILE=' + args.cross_compile]
+               'CROSS_COMPILE=' + args.cross_compile,
+               'KBUILD_BUILD_USER=' + build_user,
+               'KBUILD_BUILD_HOST=' + build_host]
     records = []
     def run(label, extra, prefix=None):
         cmd = (prefix or command) + extra
@@ -308,6 +312,26 @@ def build_parser():
                       help='override local checkout of https://github.com/lhf1a/device_faker_gfx (default: fetch latest main)')
     full.add_argument('--skip-device-faker', action='store_true',
                       help='explicitly omit device_faker_gfx KernelSU module from runtime')
+    full.add_argument('--skip-df-gpu-vfs-builtin', action='store_true',
+                      help='keep df_gpu_vfs out-of-tree LKM instead of compiling CONFIG_DF_GPU_VFS=y into source kernels')
+    full.add_argument('--skip-susfs-lkm', action='store_true',
+                      help='skip building/staging susfs_guard_lkm.ko from KernelSU-Next kernel/susfs/')
+    full.add_argument('--keymint-zip', type=Path,
+                      help='optional CustomMyKeymint (oh_my_keymint) KernelSU module zip')
+    full.add_argument('--skip-keymint', action='store_true',
+                      help='explicitly omit CustomMyKeymint (oh_my_keymint) KernelSU module from runtime')
+    full.add_argument('--hma-oss-zip', type=Path,
+                      help='optional HMA-OSS Zygisk (hma_oss_zygisk) KernelSU module zip')
+    full.add_argument('--skip-hma-oss', action='store_true',
+                      help='explicitly omit HMA-OSS Zygisk KernelSU module from runtime')
+    full.add_argument('--fusehide-zip', type=Path,
+                      help='optional Zygisk FuseHide (zygisk_fusehide) KernelSU module zip')
+    full.add_argument('--skip-fusehide', action='store_true',
+                      help='explicitly omit Zygisk FuseHide KernelSU module from runtime')
+    full.add_argument('--keybox-xml', type=Path,
+                      help='optional private keybox.xml to seed for oh_my_keymint (never committed to Git)')
+    full.add_argument('--skip-ksu-seed', action='store_true',
+                      help='skip bundling /etc/sq2-ksu-seed hardening scripts, susfsctl, and default module seed configs')
     full.add_argument('--camera-inputs', type=Path,
                       help='shared camera binaries and CAMERA.json; default PRIVATE_ROOT/camera for hybrid')
     full.set_defaults(without_camera=False)

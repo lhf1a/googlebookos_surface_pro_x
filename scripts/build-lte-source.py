@@ -14,6 +14,7 @@ def build(root, inputs):
     sdk=Path(os.environ.get('SQ2_ANDROID_SDK','/root/.cache/sq2-graphics/sdk'))
     for name in ('qmi-data','qmi-mode','rmnet-create','fsg-cache'):
         subprocess.run(['aarch64-linux-gnu-gcc','-O2','-static','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',str(root/f'probe/lte/sq2-{name}.c'),'-o',str(out/f'sq2-{name}')],check=True)
+    subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-Os','-s','-static','-Wall','-Wextra','-Werror',str(root/'probe/lte/spx-esim-cli.cpp'),'-o',str(out/'spx-esim-cli')],check=True)
     res=out/'overlay-res';(res/'values').mkdir(parents=True,exist_ok=True);(res/'xml').mkdir(exist_ok=True)
     shutil.copyfile(root/'probe/lte/overlay/res/values/config.xml',res/'values/config.xml')
     config={}

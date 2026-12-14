@@ -173,7 +173,7 @@ binder-setup || fail binder-nodes
 for name in binder hwbinder vndbinder; do ln -sf /dev/binderfs/$name /dev/$name; chmod 666 /dev/binderfs/$name; done
 mount -t selinuxfs selinuxfs /sys/fs/selinux || fail selinuxfs
 # Generated boot properties supplement a UEFI boot, which has no Android bootconfig.
-echo 'androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.selinux=permissive androidboot.verifiedbootstate=orange androidboot.vbmeta.device_state=unlocked androidboot.slot_suffix=_a androidboot.serialno=SQ2TEST androidboot.force_normal_boot=1' > /run/android-cmdline
+echo 'androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.verifiedbootstate=green androidboot.vbmeta.device_state=locked androidboot.flash.locked=1 androidboot.slot_suffix=_a androidboot.serialno=SQ2TEST androidboot.force_normal_boot=1' > /run/android-cmdline
 cat /proc/cmdline >> /run/android-cmdline
 mount --bind /run/android-cmdline /proc/cmdline
 if [ -e /proc/bootconfig ]; then
@@ -182,6 +182,7 @@ if [ -e /proc/bootconfig ]; then
 fi
 # Snapshot recursive binds only after the nested SELinux/binder/bootconfig mounts exist.
 for name in dev proc sys; do mount --rbind /$name /newroot/$name || fail "$name-bind"; done
+mount -o remount,hidepid=invisible,gid=3009 /newroot/proc 2>/dev/null || mount -o remount,hidepid=2,gid=3009 /newroot/proc 2>/dev/null || true
 mkdir -p /android
 mount --rbind /newroot /android || fail android-debug-root
 cat /proc/mounts > /logs/mounts-before-init.txt

@@ -171,6 +171,109 @@ def _zip_contains_lkm(data):
         return 'lkm/df_gpu_vfs.ko' in set(zf.namelist())
 
 
+def resolve_device_faker_source(
+    explicit_src=None,
+    allow_fetch=True,
+    default_src=DEFAULT_SRC_DIR,
+    submodule_dir=SUBMODULE_SRC_DIR,
+):
+    """Locate a device_faker_gfx checkout containing lkm/df_gpu_vfs.c for built-in kernel integration."""
+    src_override = explicit_src or os.environ.get('SQ2_DEVICE_FAKER_SRC')
+    if src_override:
+        p = Path(src_override)
+        if not (p / 'lkm' / 'df_gpu_vfs.c').is_file():
+            raise FileNotFoundError(f'device_faker_gfx lkm/df_gpu_vfs.c missing under {p}')
+        return p
+
+    default_src = Path(default_src)
+    use_cache_first = os.environ.get('SQ2_DEVICE_FAKER_USE_CACHE') == '1'
+    if allow_fetch and not use_cache_first:
+        try:
+            cloned = clone_or_update_fork(default_src, FORK_URL, branch=FORK_BRANCH)
+            if (cloned / 'lkm' / 'df_gpu_vfs.c').is_file():
+                return cloned
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(
+                f'WARNING: failed to fetch latest {FORK_URL}@{FORK_BRANCH} for built-in df_gpu_vfs: {exc}; trying local cache/submodule',
+                file=sys.stderr,
+            )
+
+    for cand in (default_src, Path(submodule_dir) if submodule_dir is not None else None):
+        if cand is not None and (cand / 'lkm' / 'df_gpu_vfs.c').is_file():
+            return cand
+
+    raise FileNotFoundError(
+        f'device_faker_gfx source with lkm/df_gpu_vfs.c not found at {default_src}; '
+        'pass --device-faker-src, allow fetch, or pass --skip-df-gpu-vfs-builtin'
+    )
+
+
+def apply_df_gpu_vfs_to_kernel_source(kernel_dir, df_src_dir):
+    """Integrate device_faker_gfx/lkm/df_gpu_vfs.c into kernel_dir/drivers/df_gpu_vfs/ (CONFIG_DF_GPU_VFS=y).
+
+    Compiling df_gpu_vfs into vmlinux eliminates the out-of-tree LKM footprint in
+    /proc/modules and prevents kernel vermagic drift while keeping /sys/module/df_gpu_vfs
+    present (via MODULE_VERSION) so device_faker post-fs-data.sh skips insmod automatically.
+    """
+    kernel_dir = Path(kernel_dir)
+    df_src_dir = Path(df_src_dir)
+    src_c = df_src_dir / 'lkm' / 'df_gpu_vfs.c'
+    src_h = df_src_dir / 'include' / 'df_gpu_abi.h'
+    if not src_c.is_file():
+        raise FileNotFoundError(f'Missing df_gpu_vfs.c: {src_c}')
+    if not src_h.is_file():
+        raise FileNotFoundError(f'Missing df_gpu_abi.h: {src_h}')
+
+    drivers_dir = kernel_dir / 'drivers'
+    dst = drivers_dir / 'df_gpu_vfs'
+    if dst.exists() or dst.is_symlink():
+        if dst.is_symlink():
+            dst.unlink()
+        else:
+            shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+
+    shutil.copyfile(src_h, dst / 'df_gpu_abi.h')
+    c_text = src_c.read_text(encoding='utf-8')
+    if '../include/df_gpu_abi.h' not in c_text:
+        raise ValueError(f'Unexpected include layout in {src_c}')
+    c_text = c_text.replace('#include "../include/df_gpu_abi.h"', '#include "df_gpu_abi.h"', 1)
+    (dst / 'df_gpu_vfs.c').write_text(c_text, encoding='utf-8')
+
+    (dst / 'Kconfig').write_text(
+        'config DF_GPU_VFS\n'
+        '\ttristate "Device Faker GFX per-UID VFS GPU proxy redirector"\n'
+        '\tdepends on KPROBES && KRETPROBES\n'
+        '\tdefault n\n'
+        '\thelp\n'
+        '\t  Zero-residency per-UID VFS redirection driver for Device Faker GFX.\n'
+        '\t  Select y to build into vmlinux without out-of-tree LKM traces.\n',
+        encoding='utf-8',
+    )
+    (dst / 'Makefile').write_text('obj-$(CONFIG_DF_GPU_VFS) += df_gpu_vfs.o\n', encoding='utf-8')
+
+    makefile = drivers_dir / 'Makefile'
+    if 'df_gpu_vfs/' not in makefile.read_text(encoding='utf-8'):
+        with makefile.open('a', encoding='utf-8') as f:
+            f.write('\nobj-$(CONFIG_DF_GPU_VFS) += df_gpu_vfs/\n')
+    kconfig = drivers_dir / 'Kconfig'
+    kc_text = kconfig.read_text(encoding='utf-8')
+    if 'drivers/df_gpu_vfs/Kconfig' not in kc_text:
+        idx = kc_text.rfind('endmenu')
+        if idx < 0:
+            raise RuntimeError(f'drivers/Kconfig missing endmenu: {kconfig}')
+        kc_text = kc_text[:idx] + 'source "drivers/df_gpu_vfs/Kconfig"\n' + kc_text[idx:]
+        kconfig.write_text(kc_text, encoding='utf-8')
+
+    return {
+        'driver_dir': str(dst),
+        'source_dir': str(df_src_dir),
+        'fork_commit': _read_git_head(df_src_dir),
+        'c_sha256': hashlib.sha256((dst / 'df_gpu_vfs.c').read_bytes()).hexdigest(),
+        'h_sha256': hashlib.sha256((dst / 'df_gpu_abi.h').read_bytes()).hexdigest(),
+    }
+
+
 def resolve_or_build_device_faker_zip(
     private=None,
     explicit_zip=None,

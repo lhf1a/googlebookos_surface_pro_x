@@ -47,6 +47,7 @@ def prepare(base, root, bundle, c):
         put('etc/sq2-lte/sq2-'+name,(out/('sq2-'+name)).read_bytes(),0o100700)
     for name in ('ipa_sq2_lab.ko','rmnet.ko'):put('etc/sq2-lte/'+name,(bundle/name).read_bytes())
     put('bin/sq2-fsg-cache',(out/'sq2-fsg-cache').read_bytes(),0o100755)
+    put('bin/spx-esim-cli',(out/'spx-esim-cli').read_bytes(),0o100755)
     put('etc/sq2-lte/firmware/qcom/sc8180x/sq2/ipa_fws.elf',(bundle/'ipa_fws.elf').read_bytes())
     runtime=['ipa_sq2_lab.ko','rmnet.ko','firmware/qcom/sc8180x/sq2/ipa_fws.elf','sq2-rmnet-create']
     put('etc/sq2-lte/runtime.sha256',''.join(sha(delta['etc/sq2-lte/'+n][1])+'  '+n+'\n' for n in runtime).encode())

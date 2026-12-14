@@ -4,4 +4,6 @@
     <string name="settings_title">Advanced Settings</string>
     <string name="settings_summary">Vulkan, performance, touch, debugging &amp; update</string>
     <string name="ota_settings_title">System update</string>
+    <string name="esim_settings_title">SIM &amp; eSIM</string>
+    <string name="esim_settings_summary">Switch Nano-SIM / eSIM slot and manage eSIM profiles</string>
 </resources>

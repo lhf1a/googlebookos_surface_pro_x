@@ -1,4 +1,4 @@
-// One real USIM and LTE IPv4 bearer. Android owns subscriptions, APNs and policy.
+// One active USIM/eUICC logical slot across physical Nano-SIM and embedded eSIM, with LTE IPv4 bearer.
 #include "sq2-radio-qmi.h"
 #include <aidl/android/hardware/radio/RadioResponseInfo.h>
 #include <android/binder_manager.h>
@@ -18,6 +18,8 @@
 #include <thread>
 using namespace aidl::android::hardware::radio;
 using Status=ndk::ScopedAStatus;
+static std::atomic<bool> gRefreshRequested{false};
+static void onRefreshSignal(int) { gRefreshRequested = true; }
 static Status ok() { return Status::ok(); }
 static RadioResponseInfo info(int serial,RadioError error=RadioError::NONE) {
     RadioResponseInfo r;r.serial=serial;r.type=RadioResponseType::SOLICITED;r.error=error;return r;
@@ -59,15 +61,91 @@ public:
     pid_t bearer=-1;int output=-1;std::string address,apn;
     data::SetupDataCallResult call;
     std::function<void()> dataChanged;
+    std::function<void()> slotsChangedCb;
     bool dataAllowed=true;
     std::atomic<bool> networkDirty{true};
     explicit Core():ports(sq2::discover()),uim(ports.at(11)),nas(ports.at(3)),dms(ports.at(2)) {}
+    static int32_t qmiSlotCardState(unsigned qmiState) {
+        return qmiState==2 ? sim::CardStatus::STATE_PRESENT
+             : qmiState==1 ? sim::CardStatus::STATE_ABSENT
+             : sim::CardStatus::STATE_ERROR;
+    }
+    std::vector<sq2::PhysicalSlot> physicalSlots() {
+        return sq2::slotsStatus(uim.call(0x47));
+    }
+    std::vector<cfg::SimSlotStatus> simSlotsStatus() {
+        // Android's framework resource config_num_physical_slots is 1 in the
+        // mica system image; reporting >1 slot or physicalSlotId >= 1 causes
+        // UiccController.onGetIccCardStatusDone() to throw
+        // ArrayIndexOutOfBoundsException in com.android.phone. Project the
+        // currently active QMI physical slot (Nano-SIM or embedded eUICC) onto
+        // Android's single slot 0 with its real ATR, EID, ICCID, and cardState.
+        try {
+            auto ps=physicalSlots();
+            const sq2::PhysicalSlot* active=nullptr;
+            for(const auto& slot:ps) {
+                if(slot.slotStatus==1) { active=&slot; break; }
+            }
+            if(!active && !ps.empty()) active=&ps[0];
+            if(active) {
+                cfg::SimSlotStatus s;
+                s.cardState=qmiSlotCardState(active->cardStatus);
+                s.atr=active->atr;
+                s.eid=active->eid;
+                cfg::SimPortInfo p;
+                p.iccId=active->iccid;
+                if(p.iccId.empty() && s.cardState==sim::CardStatus::STATE_PRESENT) {
+                    auto io=sq2::fileIo(uim,0xb0,0x2fe2,"3F00","");
+                    if(io.success) p.iccId=sq2::bcd(io.data);
+                }
+                p.portActive=true;
+                p.logicalSlotId=0;
+                s.portInfo={p};
+                return {std::move(s)};
+            }
+        } catch(const std::exception&) {}
+        auto c=card();
+        cfg::SimSlotStatus slot;
+        slot.cardState=c.cardState;slot.atr=c.atr;slot.eid=c.eid;
+        cfg::SimPortInfo p;p.iccId=c.iccid;p.logicalSlotId=0;p.portActive=true;
+        slot.portInfo={p};
+        return {slot};
+    }
+    void switchPhysicalSlot(int32_t physicalSlotId) {
+        auto ps=physicalSlots();
+        if(physicalSlotId<0 || size_t(physicalSlotId)>=ps.size())
+            throw std::runtime_error("invalid physical slot");
+        if(ps[physicalSlotId].slotStatus==1) return;
+        stop();
+        auto r=uim.call(0x46, sq2::switchSlotRequest(1, uint32_t(physicalSlotId+1)));
+        if(r.error) throw std::runtime_error("UIM switch slot failed");
+        for(int i=0;i<15;++i) {
+            usleep(200000);
+            try {
+                auto now=physicalSlots();
+                if(size_t(physicalSlotId)<now.size() && now[physicalSlotId].slotStatus==1) break;
+            } catch(const std::exception&) {}
+        }
+        networkDirty=true;
+    }
     sim::CardStatus card() {
         auto reply=uim.call(0x2f);if(reply.error)throw std::runtime_error("UIM card status");
-        auto cards=sq2::cards(reply.get(0x10));if(cards.size()!=1)throw std::runtime_error("single physical SIM required");
+        auto cards=sq2::cards(reply.get(0x10));if(cards.empty())throw std::runtime_error("no UIM slot reported");
         sim::CardStatus s;s.cardState=cards[0].state;s.universalPinState=sim::PinState(cards[0].upin);
         s.gsmUmtsSubscriptionAppIndex=s.cdmaSubscriptionAppIndex=s.imsSubscriptionAppIndex=-1;
         s.slotMap.physicalSlotId=0;s.slotMap.portId=0;
+        std::string slotIccid;
+        try {
+            auto ps=physicalSlots();
+            for(size_t i=0;i<ps.size();++i) {
+                if(ps[i].slotStatus==1) {
+                    s.atr=ps[i].atr;
+                    s.eid=ps[i].eid;
+                    slotIccid=ps[i].iccid;
+                    break;
+                }
+            }
+        } catch(const std::exception&) {}
         for(auto& a:cards[0].apps) {
             sim::AppStatus v;v.appType=a.type;
             static const int states[]={0,1,2,3,4,3,0,5};v.appState=a.state<8?states[a.state]:0;
@@ -78,9 +156,34 @@ public:
         }
         if(s.cardState==1) {
             auto io=sq2::fileIo(uim,0xb0,0x2fe2,"3F00","");
-            if(!io.success)throw std::runtime_error("ICCID unavailable");s.iccid=sq2::bcd(io.data);
+            if(io.success) s.iccid=sq2::bcd(io.data);
+            else if(!slotIccid.empty()) s.iccid=slotIccid;
+            else if(!s.applications.empty()) throw std::runtime_error("ICCID unavailable");
         }
         return s;
+    }
+    sq2::LogicalChannelResult openLogicalChannel(const std::string& aid, int32_t p2, RadioError& err) {
+        auto r=uim.call(0x42, sq2::openLogicalChannelRequest(1, aid, p2));
+        auto res=sq2::openLogicalChannelResponse(r);
+        if(r.error==0) { err=RadioError::NONE; return res; }
+        if(r.error==0x0052 || r.error==0x0016) err=RadioError::MISSING_RESOURCE;
+        else if(r.error==0x0051 || r.error==0x0025 ||
+                (res.selectResponse.size()>=2 &&
+                 res.selectResponse[res.selectResponse.size()-2]==0x6a &&
+                 res.selectResponse[res.selectResponse.size()-1]==0x82))
+            err=RadioError::NO_SUCH_ELEMENT;
+        else err=RadioError::GENERIC_FAILURE;
+        return res;
+    }
+    void closeLogicalChannel(int32_t channelId) {
+        auto r=uim.call(0x3f, sq2::closeLogicalChannelRequest(1, channelId));
+        if(r.error) throw std::runtime_error("UIM close logical channel failed");
+    }
+    sim::IccIoResult transmitApdu(const sim::SimApdu& msg, int32_t channelId) {
+        auto apdu=sq2::encodeApdu(msg.cla, msg.instruction, msg.p1, msg.p2, msg.p3, msg.data, channelId);
+        auto io=sq2::sendApduResponse(uim.call(0x3b, sq2::sendApduRequest(1, channelId, apdu)));
+        if(!io.success) throw std::runtime_error("UIM send APDU failed");
+        sim::IccIoResult out;out.sw1=io.sw1;out.sw2=io.sw2;out.simResponse=sq2::hex(io.data);return out;
     }
     std::string activeAid() { auto s=card();if(s.gsmUmtsSubscriptionAppIndex<0)throw std::runtime_error("USIM absent");return s.applications[s.gsmUmtsSubscriptionAppIndex].aidPtr; }
     sim::IccIoResult io(const sim::IccIo& request) {
@@ -193,13 +296,27 @@ public:
     Status setPreferredDataModem(int32_t s,int8_t id) override { if(auto r=R())r->setPreferredDataModemResponse(info(s,id==0?RadioError::NONE:RadioError::INVALID_ARGUMENTS));return ok(); }
     Status setNumOfLiveModems(int32_t s,int8_t n) override { if(auto r=R())r->setNumOfLiveModemsResponse(info(s,n==1?RadioError::NONE:RadioError::REQUEST_NOT_SUPPORTED));return ok(); }
     Status setSimSlotsMapping(int32_t s,const std::vector<cfg::SlotPortMapping>& m) override {
-        bool valid=m.size()==1 && m[0].physicalSlotId==0 && m[0].portId==0;
-        if(auto r=R())r->setSimSlotsMappingResponse(info(s,valid?RadioError::NONE:RadioError::REQUEST_NOT_SUPPORTED));return ok();
+        auto response=R();
+        if(m.size()!=1 || m[0].portId!=0 || m[0].physicalSlotId<0) {
+            if(response)response->setSimSlotsMappingResponse(info(s,RadioError::INVALID_ARGUMENTS));
+            return ok();
+        }
+        int32_t target=m[0].physicalSlotId;
+        core->changes.post([response,s,target]{
+            RadioError e=RadioError::NONE;
+            query<int>([&]{core->switchPhysicalSlot(target);return 0;},e);
+            if(response)response->setSimSlotsMappingResponse(info(s,e));
+            if(e==RadioError::NONE && core->slotsChangedCb) core->slotsChangedCb();
+        });
+        return ok();
     }
     Status getSimSlotsStatus(int32_t s) override {
-        RadioError e=RadioError::NONE;auto c=query<sim::CardStatus>([]{return core->card();},e);
-        cfg::SimSlotStatus slot;slot.cardState=c.cardState;slot.atr=c.atr;cfg::SimPortInfo p;p.iccId=c.iccid;p.logicalSlotId=0;p.portActive=true;slot.portInfo={p};
-        if(auto r=R())r->getSimSlotsStatusResponse(info(s,e),{slot});return ok();
+        RadioError e=RadioError::NONE;
+        auto slots=query<std::vector<cfg::SimSlotStatus>>([]{return core->simSlotsStatus();},e);
+        if(auto r=R())r->getSimSlotsStatusResponse(info(s,e),slots);return ok();
+    }
+    void slotsChanged(const std::vector<cfg::SimSlotStatus>& slots) {
+        if(auto i=I())i->simSlotsStatusChanged(UNSOL,slots);
     }
 };
 class RadioSim:public RadioSimBase {
@@ -224,6 +341,38 @@ public:
         if(facility!="SC")e=RadioError::REQUEST_NOT_SUPPORTED;
         else {auto c=query<sim::CardStatus>([]{return core->card();},e);if(c.gsmUmtsSubscriptionAppIndex>=0)locked=c.applications[c.gsmUmtsSubscriptionAppIndex].pin1!=sim::PinState::DISABLED;}
         if(auto r=R())r->getFacilityLockForAppResponse(info(s,e),locked);return ok();
+    }
+    Status iccOpenLogicalChannel(int32_t s,const std::string& aid,int32_t p2) override {
+        RadioError e=RadioError::NONE;
+        sq2::LogicalChannelResult res;
+        try { res=core->openLogicalChannel(aid, p2, e); }
+        catch(const std::exception& ex) { log(ex.what()); e=RadioError::RADIO_NOT_AVAILABLE; }
+        if(auto r=R())r->iccOpenLogicalChannelResponse(info(s,e),res.channelId,res.selectResponse);
+        return ok();
+    }
+    Status iccCloseLogicalChannel(int32_t s,int32_t channelId) override {
+        RadioError e=RadioError::NONE;
+        query<int>([&]{core->closeLogicalChannel(channelId);return 0;},e);
+        if(auto r=R())r->iccCloseLogicalChannelResponse(info(s,e));
+        return ok();
+    }
+    Status iccCloseLogicalChannelWithSessionInfo(int32_t s,const sim::SessionInfo& sessionInfo) override {
+        RadioError e=RadioError::NONE;
+        query<int>([&]{core->closeLogicalChannel(sessionInfo.sessionId);return 0;},e);
+        if(auto r=R())r->iccCloseLogicalChannelWithSessionInfoResponse(info(s,e));
+        return ok();
+    }
+    Status iccTransmitApduLogicalChannel(int32_t s,const sim::SimApdu& message) override {
+        RadioError e=RadioError::NONE;
+        auto value=query<sim::IccIoResult>([&]{return core->transmitApdu(message, message.sessionId);},e);
+        if(auto r=R())r->iccTransmitApduLogicalChannelResponse(info(s,e),value);
+        return ok();
+    }
+    Status iccTransmitApduBasicChannel(int32_t s,const sim::SimApdu& message) override {
+        RadioError e=RadioError::NONE;
+        auto value=query<sim::IccIoResult>([&]{return core->transmitApdu(message, 0);},e);
+        if(auto r=R())r->iccTransmitApduBasicChannelResponse(info(s,e),value);
+        return ok();
     }
     void changed() { if(auto i=I())i->simStatusChanged(UNSOL); }
 };
@@ -334,6 +483,8 @@ int main(int argc,char**argv) {
     if(argc!=1){fprintf(stderr,"No debug registration or alternate instance supported\n");return 2;}(void)argv;
     try {
         signal(SIGPIPE,SIG_IGN);
+        struct sigaction sa{};sa.sa_handler=onRefreshSignal;sigemptyset(&sa.sa_mask);sa.sa_flags=0;
+        sigaction(SIGUSR1,&sa,nullptr);
         int lock=open("/dev/sq2-radio-owner",O_CREAT|O_RDWR|O_CLOEXEC,0600);
         if(lock<0 || flock(lock,LOCK_EX|LOCK_NB))throw std::runtime_error("Radio owner lock");
         core=new Core;
@@ -342,12 +493,20 @@ int main(int argc,char**argv) {
         auto network=service<RadioNetwork>("slot1");auto modem=service<RadioModem>("slot1");
         auto data=service<RadioData>("slot1");auto voice=service<RadioVoice>("slot1");auto messaging=service<RadioMessagingBase>("slot1");
         core->dataChanged=[data]{data->changed();};
-        std::thread([network,sim,modem]{
-            net::RegStateResult oldReg;net::SignalStrength oldSignal;sim::CardStatus oldCard;mdm::RadioState oldState=mdm::RadioState::UNAVAILABLE;
+        core->slotsChangedCb=[config,sim]{
+            try { config->slotsChanged(core->simSlotsStatus()); } catch(const std::exception&) {}
+            sim->changed();
+            gRefreshRequested=true;
+        };
+        std::thread([config,network,sim,modem]{
+            net::RegStateResult oldReg;net::SignalStrength oldSignal;sim::CardStatus oldCard;
+            std::vector<cfg::SimSlotStatus> oldSlots;mdm::RadioState oldState=mdm::RadioState::UNAVAILABLE;
             bool first=true;unsigned tick=0;
             for(;;){
+                bool forceRefresh=gRefreshRequested.exchange(false);
+                if(forceRefresh) core->networkDirty=true;
                 try {
-                    auto state=core->state();if(first || state!=oldState){modem->changed(state);oldState=state;}
+                    auto state=core->state();if(first || forceRefresh || state!=oldState){modem->changed(state);oldState=state;}
                 }catch(const std::exception&){if(oldState!=mdm::RadioState::UNAVAILABLE){modem->changed(mdm::RadioState::UNAVAILABLE);oldState=mdm::RadioState::UNAVAILABLE;}}
                 try {
                     auto reg=core->registration();auto signal=core->strength();
@@ -355,8 +514,17 @@ int main(int argc,char**argv) {
                     network->changed(signal,first || dirty || reg!=oldReg,first || dirty || signal!=oldSignal);oldReg=reg;oldSignal=signal;
                     first=false;
                 }catch(const std::exception&){/* Missing NAS signal while offline is not a modem failure. */}
-                try {if(tick++%6==0){auto card=core->card();if(card!=oldCard){sim->changed();oldCard=card;}}}catch(const std::exception&){}
-                core->changes.post([]{core->checkBearer();});std::this_thread::sleep_for(std::chrono::seconds(5));
+                try {
+                    if(forceRefresh || tick++%6==0){
+                        auto slots=core->simSlotsStatus();
+                        if(forceRefresh || slots!=oldSlots){config->slotsChanged(slots);oldSlots=slots;}
+                        auto card=core->card();
+                        if(forceRefresh || card!=oldCard){sim->changed();oldCard=card;}
+                    }
+                }catch(const std::exception&){}
+                core->changes.post([]{core->checkBearer();});
+                struct timespec ts{5,0};
+                nanosleep(&ts,nullptr);
             }
         }).detach();
         log("data-only Radio AIDL ready");ABinderProcess_joinThreadPool();

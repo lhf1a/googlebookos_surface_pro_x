@@ -26,6 +26,7 @@ Surface Pro X 移植版内置 **高级设置（`SurfaceAdvancedControl.apk`，`o
 | **触控** | Touch | 停用触控屏、切换防误触补丁、查看状态及导入/导出/重校准 |
 | **调试** | Debugging | 开关网络 ADB（5555）、initramfs `root` SSH（22）、管理密码与公钥 |
 | **霍尔与红外解锁** | Lid & IR Face Unlock | 开关霍尔开盖唤醒、监测键盘姿态、控制 OV7251 IR 人脸解锁（Class 2 / WEAK）及自检 |
+| **SIM 与 eSIM** | SIM & eSIM | 在实体 Nano-SIM 与内置 eSIM 间持久化切换，并管理 GSMA SGP.22 eSIM 配置文件 |
 | **系统更新** | System update | 选择本地 `.tar.gz` / `.img` / `.img.gz` 进行保留数据或清数据的系统升级 |
 | **写入内置硬盘** | Install to Internal Disk | 从 USB LiveCD 启动后，将系统完整写入内置 NVMe SSD |
 
@@ -94,13 +95,20 @@ Surface Pro X 移植版内置 **高级设置（`SurfaceAdvancedControl.apk`，`o
   - 支持切换 `persist.spx.face.enabled`（禁用后 HAL 在打开相机前即拒绝认证/录入，不点亮红外补光灯）与顺时针旋转角 `persist.spx.face.rotation`（`0°` / `90°` / `180°` / `270°`，默认 `90°`）。
   - 提供 **打开系统人脸解锁设置** 及基于 `spx-face-cli`（`--self-test`、`--status`、`--benchmark-ir 5`）的一键诊断自检。
 
-### 3.6 系统更新
+### 3.6 SIM 与 eSIM
+
+- **系统设置原生入口集成**：在具备板载 eUICC 的 LTE 机型上，`spx-advanced-control-boot` 自动启用 `org.surface.advancedcontrol/.EsimSettingsTile`（`IA_SETTINGS` → `com.android.settings.category.ia.wireless`），将 **SIM 与 eSIM** 直接注入系统 **设置 -> 网络和互联网** 中紧邻 **SIM 卡** 的位置（纯 Wi-Fi 机型 Model 2010 自动保持隐藏）。
+- **活动 SIM 卡槽切换**：通过 `/bin/spx-esim-cli`（`QMI_UIM_SWITCH_SLOT` `0x0046`）在实体 Nano-SIM（卡槽 1）与内置 eSIM / eUICC（卡槽 2）间切换单活动逻辑槽，并将选择持久化至 `/data/vendor/spx-advanced-control/sim_slot`，每次正常开机自动恢复（救援模式及无基带 Wi-Fi 版 Model 2010 自动跳过）。
+- **GSMA SGP.22 配置文件、二维码导入与导出转移**：列出已安装 eSIM 配置（默认折叠出厂/测试配置，可手动展开），支持启用/停用/修改备注名/删除配置；支持通过 Camera2 摄像头实时扫码（`QrScanActivity`）、从相册/截图导入二维码图片（内置纯 Java ISO 18004 `QrCodec`）或手动输入 `LPA:1$<SM-DP+>$<MatchingID>`（含可选确认码）下载安装新配置；支持导出本机 EID 二维码或已保存的可复用激活码二维码（可保存 PNG 图片），并提供“停用 → 删除 → 自动回传运营商删除通知 → 保留转移二维码”的引导式换机释放流程（受 GSMA SGP.22 芯片安全规范限制，无法从 eUICC 直接读出运营商私钥）。
+- **芯片信息**：位于页面底部，显示 32 位 EID（支持一键复制与 EID 二维码导出）、GSMA SGP.22 版本、固件版本及默认 SM-DS 地址。
+
+### 3.7 系统更新
 
 - 接管系统设置 **系统更新** 入口（`android.settings.SYSTEM_UPDATE_SETTINGS`）与高级设置主页入口。
 - 支持 `.tar.gz` 升级包与 `.img.gz` / `.img` 完整镜像，提供 **保留用户数据（默认）**（保留 `/data` 及 Windows 双启动 `grub.cfg`）与 **清除数据并重装**（重格式化 `userdata` 与 `metadata`）。
 - 纯 ESP 更新在线写入后提示重启；涉及 `super` 或完整镜像时通过 `/bin/spx-ota-stage` 暂存并在重启早期 initramfs 离线完成更新与 SHA-256 校验。详见 [OTA-HANDOFF](OTA-HANDOFF.zh-CN.md)。
 
-### 3.7 写入内置硬盘（LiveCD 模式）
+### 3.8 写入内置硬盘（LiveCD 模式）
 
 从外置 USB 启动后，可直接将系统安装至内置 NVMe 硬盘：
 

@@ -1,0 +1,101 @@
+{
+  "configVersion": 95,
+  "detailLog": false,
+  "errorOnlyLog": false,
+  "maxLogSize": 512,
+  "forceMountData": true,
+  "disableActivityLaunchProtection": false,
+  "altAppDataIsolation": false,
+  "altVoldAppDataIsolation": false,
+  "skipSystemAppDataIsolation": true,
+  "defaultConfig": null,
+  "ignoredPackagesForPresets": [],
+  "templates": {
+    "blacklist": {
+      "isWhitelist": false,
+      "appList": [
+        "com.rifsxd.ksunext",
+        "me.weishu.kernelsu",
+        "com.resukisu.resukisu",
+        "com.sukisu.ultra",
+        "me.bmax.apatch",
+        "io.github.a13e300.ksuwebui",
+        "org.frknkrc44.hma_oss",
+        "io.github.xiaotong6666.fusehide",
+        "com.termux"
+      ]
+    }
+  },
+  "settingsTemplates": {},
+  "disabledHooks": [],
+  "scope": {
+    "com.eltavine.duckdetector": {
+      "useWhitelist": false,
+      "excludeSystemApps": true,
+      "hideInstallationSource": false,
+      "hideSystemInstallationSource": false,
+      "excludeTargetInstallationSource": false,
+      "invertActivityLaunchProtection": false,
+      "excludeVoldIsolation": false,
+      "restrictedZygotePermissions": [],
+      "applyTemplates": ["blacklist"],
+      "applyPresets": [],
+      "applySettingTemplates": [],
+      "applySettingsPresets": [],
+      "extraSettings": {"settingsList": []},
+      "extraAppList": [],
+      "extraOppositeAppList": []
+    },
+    "com.studio.duckdetector": {
+      "useWhitelist": false,
+      "excludeSystemApps": true,
+      "hideInstallationSource": false,
+      "hideSystemInstallationSource": false,
+      "excludeTargetInstallationSource": false,
+      "invertActivityLaunchProtection": false,
+      "excludeVoldIsolation": false,
+      "restrictedZygotePermissions": [],
+      "applyTemplates": ["blacklist"],
+      "applyPresets": [],
+      "applySettingTemplates": [],
+      "applySettingsPresets": [],
+      "extraSettings": {"settingsList": []},
+      "extraAppList": [],
+      "extraOppositeAppList": []
+    },
+    "com.reveny.nativecheck": {
+      "useWhitelist": false,
+      "excludeSystemApps": true,
+      "hideInstallationSource": false,
+      "hideSystemInstallationSource": false,
+      "excludeTargetInstallationSource": false,
+      "invertActivityLaunchProtection": false,
+      "excludeVoldIsolation": false,
+      "restrictedZygotePermissions": [],
+      "applyTemplates": ["blacklist"],
+      "applyPresets": [],
+      "applySettingTemplates": [],
+      "applySettingsPresets": [],
+      "extraSettings": {"settingsList": []},
+      "extraAppList": [],
+      "extraOppositeAppList": []
+    },
+    "icu.nullptr.applistdetector": {
+      "useWhitelist": false,
+      "excludeSystemApps": true,
+      "hideInstallationSource": false,
+      "hideSystemInstallationSource": false,
+      "excludeTargetInstallationSource": false,
+      "invertActivityLaunchProtection": false,
+      "excludeVoldIsolation": false,
+      "restrictedZygotePermissions": [],
+      "applyTemplates": ["blacklist"],
+      "applyPresets": [],
+      "applySettingTemplates": [],
+      "applySettingsPresets": [],
+      "extraSettings": {"settingsList": []},
+      "extraAppList": [],
+      "extraOppositeAppList": []
+    }
+  }
+}

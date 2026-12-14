@@ -10,7 +10,10 @@ lock_dir="${SQ2_KSU_MODULES_LOCK:-/run/sq2-ksu-modules-lock}"
 mkdir "$lock_dir" 2>/dev/null || exit 0
 trap 'rmdir "$lock_dir"' EXIT
 mod_dir="${SQ2_KSU_MODULES_DIR:-/etc/sq2-ksu-modules}"
-[ -d "$mod_dir" ] || exit 0
+seed_dir="${SQ2_KSU_SEED_DIR:-/etc/sq2-ksu-seed}"
+if [ ! -d "$mod_dir" ] && [ ! -d "$seed_dir" ]; then
+    exit 0
+fi
 android() { timeout 120 nsenter -t 1 -m -r -- /system/bin/"$@"; }
 for n in $(seq 1 "${SQ2_BOOT_POLL_RETRIES:-300}"); do
     [ "$(android getprop sys.boot_completed 2>/dev/null || true)" = 1 ] && break
@@ -57,6 +60,7 @@ is_uint() {
 }
 test ! -L "$data/local/tmp"
 mkdir -p "$data/local/tmp"
+if [ -d "$mod_dir" ]; then
 for zip in "$mod_dir"/*.zip; do
     [ -f "$zip" ] || continue
     mod_prop=$(unzip -p "$zip" module.prop 2>/dev/null || true)
@@ -122,3 +126,110 @@ for zip in "$mod_dir"/*.zip; do
     fi
     rm -f "$data/local/tmp/sq2-ksu-module.zip"
 done
+fi
+
+if [ -d "$seed_dir" ]; then
+    # 1. Enable KernelSU-Next hardening features once per userdata lifetime.
+    if [ ! -f "$data/adb/.sq2-ksu-features-seeded" ]; then
+        timeout 30 nsenter -t 1 -m -r -- "$ksud_bin" feature set selinux_hide 1 >/dev/null 2>&1 || true
+        timeout 30 nsenter -t 1 -m -r -- "$ksud_bin" feature set shell_su_adb_only 1 >/dev/null 2>&1 || true
+        if timeout 30 nsenter -t 1 -m -r -- "$ksud_bin" feature save >/dev/null 2>&1; then
+            touch "$data/adb/.sq2-ksu-features-seeded"
+            echo "KSU_SEED_FEATURES:saved"
+        fi
+    fi
+
+    # 2. Stage SUSFS control binary, ABI-matched LKM, and boot scripts.
+    mkdir -p "$data/adb/susfs" "$data/adb/post-fs-data.d" "$data/adb/service.d"
+    if [ -f "$seed_dir/spx-susfs-ctl" ]; then
+        if [ ! -f "$data/adb/susfs/spx-susfs-ctl" ] || ! cmp -s "$seed_dir/spx-susfs-ctl" "$data/adb/susfs/spx-susfs-ctl" 2>/dev/null; then
+            cp "$seed_dir/spx-susfs-ctl" "$data/adb/susfs/spx-susfs-ctl"
+            chmod 0755 "$data/adb/susfs/spx-susfs-ctl"
+            echo "KSU_SEED_STAGED:spx-susfs-ctl"
+        fi
+    fi
+    if [ -f "$seed_dir/susfs_guard_lkm.ko" ]; then
+        bundled_svm=$(read_ko_vermagic < "$seed_dir/susfs_guard_lkm.ko" || true)
+        installed_svm=
+        if [ -f "$data/adb/susfs/susfs_guard_lkm.ko" ]; then
+            installed_svm=$(read_ko_vermagic < "$data/adb/susfs/susfs_guard_lkm.ko" || true)
+        fi
+        if [ ! -f "$data/adb/susfs/susfs_guard_lkm.ko" ] || { [ -n "$bundled_svm" ] && [ "$bundled_svm" != "$installed_svm" ]; }; then
+            cp "$seed_dir/susfs_guard_lkm.ko" "$data/adb/susfs/susfs_guard_lkm.ko"
+            chmod 0644 "$data/adb/susfs/susfs_guard_lkm.ko"
+            echo "KSU_SEED_STAGED:susfs_guard_lkm.ko"
+        fi
+    fi
+    for hook in 10_spx_susfs.sh 20_spx_hardening.sh; do
+        if [ -f "$seed_dir/$hook" ] && [ ! -f "$data/adb/post-fs-data.d/$hook" ]; then
+            cp "$seed_dir/$hook" "$data/adb/post-fs-data.d/$hook"
+            chmod 0755 "$data/adb/post-fs-data.d/$hook"
+            echo "KSU_SEED_HOOK:$hook"
+        fi
+    done
+    if [ -f "$seed_dir/10_spx_susfs_late.sh" ] && [ ! -f "$data/adb/service.d/10_spx_susfs_late.sh" ]; then
+        cp "$seed_dir/10_spx_susfs_late.sh" "$data/adb/service.d/10_spx_susfs_late.sh"
+        chmod 0755 "$data/adb/service.d/10_spx_susfs_late.sh"
+        echo "KSU_SEED_HOOK:10_spx_susfs_late.sh"
+    fi
+
+    # 3. Generate a persistent per-device 64-hex boot_hash when absent or all-zero.
+    cur_bh=$(tr -d '\r\n ' < "$data/adb/boot_hash" 2>/dev/null || true)
+    case "$cur_bh" in
+        ''|0000000000000000000000000000000000000000000000000000000000000000)
+            new_bh=$(od -An -tx1 -N32 /dev/urandom 2>/dev/null | tr -d ' \t\r\n')
+            if [ "${#new_bh}" = 64 ]; then
+                printf '%s\n' "$new_bh" > "$data/adb/boot_hash"
+                chmod 0600 "$data/adb/boot_hash"
+                cur_bh="$new_bh"
+                echo "KSU_SEED_BOOT_HASH:generated"
+            fi
+            ;;
+    esac
+
+    # 4. Non-destructive first-boot seed for oh_my_keymint when bundled/installed.
+    if [ -d "$data/adb/modules/oh_my_keymint" ] || [ -d "$data/adb/modules_update/oh_my_keymint" ]; then
+        omk_dir="$data/misc/keystore/omk"
+        mkdir -p "$omk_dir/data"
+        if [ -f "$seed_dir/omk_injector.toml" ] && [ ! -f "$omk_dir/injector.toml" ]; then
+            cp "$seed_dir/omk_injector.toml" "$omk_dir/injector.toml"
+            chmod 0644 "$omk_dir/injector.toml"
+            echo "KSU_SEED_OMK:injector.toml"
+        fi
+        if [ -f "$seed_dir/omk_pif_fingerprint.json" ] && [ ! -f "$omk_dir/data/pif_fingerprint.json" ]; then
+            cp "$seed_dir/omk_pif_fingerprint.json" "$omk_dir/data/pif_fingerprint.json"
+            chmod 0644 "$omk_dir/data/pif_fingerprint.json"
+            echo "KSU_SEED_OMK:pif_fingerprint.json"
+        fi
+        if [ -f "$seed_dir/keybox.xml" ] && [ ! -f "$omk_dir/keybox.xml" ]; then
+            cp "$seed_dir/keybox.xml" "$omk_dir/keybox.xml"
+            chmod 0600 "$omk_dir/keybox.xml"
+            echo "KSU_SEED_OMK:keybox.xml"
+        fi
+        if [ -n "$cur_bh" ] && [ -f "$omk_dir/config.toml" ]; then
+            if grep -qE '^vb_hash[[:space:]]*=[[:space:]]*(""|0{64}|"0{64}")' "$omk_dir/config.toml" 2>/dev/null; then
+                sed "s/^vb_hash[[:space:]]*=.*/vb_hash = \"$cur_bh\"/" "$omk_dir/config.toml" > "$omk_dir/config.toml.tmp"
+                mv "$omk_dir/config.toml.tmp" "$omk_dir/config.toml"
+                echo "KSU_SEED_OMK:vb_hash"
+            fi
+        fi
+        if [ -x "$data/adb/modules/oh_my_keymint/daemon" ] && [ ! -f "$omk_dir/.sq2-pif-seeded" ]; then
+            if timeout 30 nsenter -t 1 -m -r -- /data/adb/modules/oh_my_keymint/daemon --webui-apply-pif-fingerprint mustang_beta 1 1 0 >/dev/null 2>&1; then
+                touch "$omk_dir/.sq2-pif-seeded"
+                echo "KSU_SEED_OMK:pif_applied"
+            fi
+        fi
+    fi
+
+    # 5. Non-destructive first-boot seed for HMA-OSS default blacklist config.
+    if [ -f "$seed_dir/hma_default.json" ] && { [ -d "$data/adb/modules/hma_oss_zygisk" ] || [ -d "$data/adb/modules_update/hma_oss_zygisk" ]; }; then
+        for hma_dir in "$data"/misc/hide_my_applist_*; do
+            [ -d "$hma_dir" ] || continue
+            if [ ! -f "$hma_dir/config.json" ]; then
+                cp "$seed_dir/hma_default.json" "$hma_dir/config.json"
+                chmod 0600 "$hma_dir/config.json"
+                echo "KSU_SEED_HMA:config.json"
+            fi
+        done
+    fi
+fi

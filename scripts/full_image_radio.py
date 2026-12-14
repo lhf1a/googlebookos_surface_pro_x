@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RADIO_OVERLAY_SRC = ROOT / 'probe/lte/overlay'
 RADIO_OVERLAY_TARGET = 'etc/sq2-radio/sq2-radio-overlay.apk'
 RADIO_BIN_TARGET = 'etc/sq2-radio/sq2-radio'
+ESIM_CLI_SRC = ROOT / 'probe/lte/spx-esim-cli.cpp'
+ESIM_CLI_TARGET = 'bin/spx-esim-cli'
 
 
 def _find_cache() -> Path:
@@ -123,6 +125,28 @@ def build_radio_binary(private: Path | None = None) -> bytes:
     return data
 
 
+def build_esim_cli(output: Path | None = None) -> bytes:
+    def _compile(out_path: Path) -> bytes:
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        cxx = os.environ.get('SPX_ESIM_CROSS_CXX', 'aarch64-linux-gnu-g++')
+        env = dict(os.environ, SOURCE_DATE_EPOCH='0')
+        subprocess.run([
+            cxx, '-std=c++17', '-static', '-Os', '-s', '-Wall', '-Wextra', '-Werror',
+            '-Wl,--build-id=none', '-frandom-seed=spx-esim-cli',
+            f'-ffile-prefix-map={ROOT}=/src',
+            str(ESIM_CLI_SRC), '-o', str(out_path),
+        ], env=env, check=True)
+        data = out_path.read_bytes()
+        _verify_arm64_elf(data, ESIM_CLI_TARGET)
+        return data
+
+    if output is not None:
+        return _compile(output)
+    with tempfile.TemporaryDirectory(prefix='spx-esim-cli-') as tmp:
+        return _compile(Path(tmp) / 'spx-esim-cli')
+
+
 def radio_toolchains_available(private: Path | None = None) -> bool:
     cache = _find_cache()
     return (
@@ -135,7 +159,8 @@ def radio_toolchains_available(private: Path | None = None) -> bool:
 
 
 def install(records, bodies, new_record, *, private: Path | None = None,
-            radio_bin: bytes | None = None, radio_overlay: bytes | None = None) -> dict:
+            radio_bin: bytes | None = None, radio_overlay: bytes | None = None,
+            esim_cli: bytes | None = None) -> dict:
     updated = {}
     if RADIO_OVERLAY_TARGET in bodies:
         if radio_overlay is None:
@@ -156,6 +181,17 @@ def install(records, bodies, new_record, *, private: Path | None = None,
             bodies[RADIO_BIN_TARGET] = radio_bin
             records[RADIO_BIN_TARGET] = new_record(0o100600)
             updated['radio_bin'] = RADIO_BIN_TARGET
+
+    if RADIO_BIN_TARGET in bodies or ESIM_CLI_TARGET in bodies:
+        if esim_cli is None and ESIM_CLI_SRC.is_file():
+            cxx = os.environ.get('SPX_ESIM_CROSS_CXX', 'aarch64-linux-gnu-g++')
+            if shutil.which(cxx):
+                esim_cli = build_esim_cli()
+        if esim_cli is not None:
+            _verify_arm64_elf(esim_cli, ESIM_CLI_TARGET)
+            bodies[ESIM_CLI_TARGET] = esim_cli
+            records[ESIM_CLI_TARGET] = new_record(0o100755)
+            updated['esim_cli'] = ESIM_CLI_TARGET
 
     return updated
 

@@ -285,6 +285,7 @@ final class SettingsTheme {
     static final int ICON_CERT = 19;
     static final int ICON_DISK = 20;
     static final int ICON_FACE = 21;
+    static final int ICON_SIM = 22;
 
     View iconView(Context ctx, int kind, int color, int sizeDp) {
         IconGlyphView v = new IconGlyphView(ctx, kind, color, density);
@@ -554,6 +555,22 @@ final class SettingsTheme {
                     c.drawLine(cx, cy - r * 0.26f, cx, cy + r * 0.10f, paint);
                     RectF smile = new RectF(cx - r * 0.38f, cy + r * 0.08f, cx + r * 0.38f, cy + r * 0.48f);
                     c.drawArc(smile, 20f, 140f, false, paint);
+                    break;
+                }
+                case ICON_SIM: {
+                    float r = s * 0.34f;
+                    Path card = new Path();
+                    card.moveTo(cx - r * 0.72f, cy - r * 0.90f);
+                    card.lineTo(cx + r * 0.24f, cy - r * 0.90f);
+                    card.lineTo(cx + r * 0.72f, cy - r * 0.42f);
+                    card.lineTo(cx + r * 0.72f, cy + r * 0.90f);
+                    card.lineTo(cx - r * 0.72f, cy + r * 0.90f);
+                    card.close();
+                    c.drawPath(card, paint);
+                    RectF chip = new RectF(cx - r * 0.38f, cy - r * 0.06f, cx + r * 0.38f, cy + r * 0.56f);
+                    c.drawRoundRect(chip, r * 0.12f, r * 0.12f, paint);
+                    c.drawLine(cx, cy - r * 0.06f, cx, cy + r * 0.56f, paint);
+                    c.drawLine(cx - r * 0.38f, cy + r * 0.25f, cx + r * 0.38f, cy + r * 0.25f, paint);
                     break;
                 }
                 default:

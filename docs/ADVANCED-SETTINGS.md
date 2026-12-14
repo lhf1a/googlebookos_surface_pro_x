@@ -26,6 +26,7 @@ The Surface Pro X port includes **Advanced Settings (`SurfaceAdvancedControl.apk
 | **Touch** | 触控 | Disable touchscreen, toggle ghost-touch patch, view status, and import/export/recalibrate |
 | **Debugging** | 调试 | Toggle network ADB (`5555`), initramfs `root` SSH (`22`), manage passwords and public keys |
 | **Lid & IR Face Unlock** | 霍尔与红外解锁 | Toggle Hall lid wake, monitor keyboard posture, control OV7251 IR face unlock (Class 2 / WEAK) and self-test |
+| **SIM & eSIM** | SIM 与 eSIM | Switch between physical Nano-SIM and built-in eSIM (persisted across reboots) and manage GSMA SGP.22 eSIM profiles |
 | **System update** | 系统更新 | Select local `.tar.gz` / `.img` / `.img.gz` for data-preserving or clean-wipe system upgrades |
 | **Install to Internal Disk** | 写入内置硬盘 | Install the OS from a running USB LiveCD to the internal NVMe SSD |
 
@@ -94,13 +95,20 @@ See [Hall Sensor + OV7251 IR Face Unlock Implementation Plan](IR-HALL-FACE-UNLOC
   - Supports toggling `persist.spx.face.enabled` (when disabled, the HAL rejects auth/enrollment before opening the camera so the IR floodlight never illuminates) and clockwise sensor rotation `persist.spx.face.rotation` (`0°` / `90°` / `180°` / `270°`, default `90°`).
   - Provides **Open System Face Unlock Settings** and a one-tap diagnostic self-test via `spx-face-cli` (`--self-test`, `--status`, `--benchmark-ir 5`).
 
-### 3.6 System update
+### 3.6 SIM & eSIM
+
+- **Native Settings Integration**: On LTE models with an onboard eUICC, `spx-advanced-control-boot` automatically enables the `org.surface.advancedcontrol/.EsimSettingsTile` (`IA_SETTINGS` → `com.android.settings.category.ia.wireless`) so **SIM & eSIM** appears directly inside Android **Settings -> Network & internet** next to **SIMs** (disabled automatically on Wi-Fi-only Model 2010).
+- **Active SIM Slot Switching**: Switches the modem's single active logical slot between Physical Nano-SIM (Slot 1) and Built-in eSIM / eUICC (Slot 2) via `/bin/spx-esim-cli` (`QMI_UIM_SWITCH_SLOT` `0x0046`), persisting the selection to `/data/vendor/spx-advanced-control/sim_slot` and restoring it automatically on normal boot (skipped in Rescue Mode and on Wi-Fi-only Model 2010).
+- **GSMA SGP.22 Profile, QR Import & Export/Transfer**: Lists installed eSIM profiles (hiding factory/test profiles by default with an optional toggle), supports enabling/disabling/renaming/deleting profiles, importing new profiles via live Camera2 QR scan (`QrScanActivity`), gallery/screenshot QR image decoding (`QrCodec`), or manual `LPA:1$<SM-DP+>$<MatchingID>` entry (with optional confirmation code), exporting the device EID QR code or saved reusable profile activation-code QR as crisp PNG images, and a guided GSMA release-and-transfer flow (disable -> delete -> send carrier delete notification -> display transfer QR). By GSMA SGP.22 hardware security design, carrier keys cannot be read out of the eUICC chip directly.
+- **Chip Information**: Placed at the bottom of the screen; displays the 32-digit EID (with one-tap copy and EID QR code), GSMA SGP.22 version, firmware version, and root SM-DS address.
+
+### 3.7 System update
 
 - Wired into Android's **System update** entry (`android.settings.SYSTEM_UPDATE_SETTINGS`) and the Advanced Settings home screen.
 - Supports `.tar.gz` update archives and `.img.gz` / `.img` full images, with **Keep user data (Default)** (preserving `/data` and Windows dual-boot `grub.cfg`) or **Wipe data and clean install** (reformatting `userdata` and `metadata`).
 - ESP-only updates write online and prompt to reboot; updates touching `super` or full images stage via `/bin/spx-ota-stage` and execute offline with SHA-256 verification in early initramfs. See [OTA-HANDOFF](OTA-HANDOFF.md).
 
-### 3.7 Install to Internal Disk (LiveCD Mode)
+### 3.8 Install to Internal Disk (LiveCD Mode)
 
 When booted from external USB, install directly to the internal NVMe drive:
 
