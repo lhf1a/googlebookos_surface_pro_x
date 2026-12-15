@@ -7,7 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/** Pure, host-testable GSMA SGP.22 activation code, validation, and bridge request policy. */
+/** Pure, host-testable GSMA SGP.22 activation code validation. */
 final class EsimPolicy {
     static final class ActivationCode {
         final String smdpAddress;
@@ -141,7 +141,7 @@ final class EsimPolicy {
         }
         String rest = s.substring(6);
         String[] parts = rest.split("\\$", -1);
-        if (parts.length < 2) {
+        if (parts.length < 2 || parts.length > 4) {
             throw new IllegalArgumentException("activation_code_missing_fields");
         }
         String smdp = parts[0].trim();
@@ -153,6 +153,10 @@ final class EsimPolicy {
         }
         if (matchingId.length() > 256 || matchingId.contains("\n") || matchingId.contains("\r")) {
             throw new IllegalArgumentException("invalid_matching_id");
+        }
+        if (oid.length() > 128 || oid.contains("\n") || oid.contains("\r") ||
+                (parts.length == 4 && !parts[3].matches("[01]"))) {
+            throw new IllegalArgumentException("invalid_activation_flags");
         }
         return new ActivationCode(smdp, matchingId, oid, ccReq);
     }
@@ -266,44 +270,5 @@ final class EsimPolicy {
             sb.append(eid.charAt(i));
         }
         return sb.toString();
-    }
-
-    static String simpleRequest(String cmd, String nonce) {
-        return cmd + "\n" + nonce + "\n";
-    }
-
-    static String switchSlotRequest(String nonce, String mode) {
-        if (!isValidSlotMode(mode)) {
-            throw new IllegalArgumentException("invalid_slot_mode");
-        }
-        return "esim-switch-slot\n" + nonce + "\n" + mode + "\n";
-    }
-
-    static String profileOpRequest(String cmd, String nonce, String iccid) {
-        if (!isValidIccid(iccid)) {
-            throw new IllegalArgumentException("invalid_iccid");
-        }
-        return cmd + "\n" + nonce + "\n" + iccid + "\n";
-    }
-
-    static String setNicknameRequest(String nonce, String iccid, String nickname) {
-        if (!isValidIccid(iccid) || !isValidNickname(nickname)) {
-            throw new IllegalArgumentException("invalid_arguments");
-        }
-        return "esim-set-nickname\n" + nonce + "\n" + iccid + "\n" + nickname + "\n";
-    }
-
-    static String notificationOpRequest(String cmd, String nonce, long seq) {
-        if (seq < 0) {
-            throw new IllegalArgumentException("invalid_seq");
-        }
-        return cmd + "\n" + nonce + "\n" + seq + "\n";
-    }
-
-    static String cancelSessionRequest(String nonce, String txIdHex, int reason) {
-        if (!isValidHex(txIdHex) || reason < 0 || reason > 255) {
-            throw new IllegalArgumentException("invalid_arguments");
-        }
-        return "esim-cancel-session\n" + nonce + "\n" + txIdHex + "\n" + reason + "\n";
     }
 }

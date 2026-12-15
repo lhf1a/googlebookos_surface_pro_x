@@ -627,6 +627,10 @@ def optimize_boot_init(init):
     # Bounded to 35s and fast-exits immediately if rmtfs/MPSS is absent or
     # Wi-Fi init is skipped, so a failing modem never blocks desktop boot.
     handoff_line = b'exec native-handoff /newroot\n'
+    # The UIM probe needs the same asynchronous modem startup as Android.
+    # Keep the existing bounded wait, but run it before staging the native LPA.
+    if b'/bin/spx-euicc-stage ' in init:
+        handoff_line = b'/bin/spx-euicc-stage '
     rmtfs_barrier = (
         b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-peripheral-wifi-done ]; then\n'
         b'    _wifi_wait=0\n'

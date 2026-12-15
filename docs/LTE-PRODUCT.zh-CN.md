@@ -7,8 +7,9 @@
 1. `scripts/build.py` 默认启用 LTE，共用源码与运行包；非 LTE Mesa 回退保持不变。
 2. 默认 EFI router 在进入 EL2 前读取本机 SMBIOS UUID。若 `EFI/SPX/LTE/<uuid>.bin` 缓存有效则直接复用；缺失或损坏时通过原生 SCM `GET_INFO` 与经 CRC 检查的主 GPT 定位并读取本机 FSG，仅在启动介质保存私有缓存，不写物理基带 NV。格式容量上限为 2 MiB。
 3. `lte-unit-seed` 校验本机缓存来源、长度与 CRC 后，原子更新 RAM 中的 `/run/rmtfs/modem_fsg`，保持原 MPSS、FS1/FS2 与启动顺序。
-4. IPA4.1/DPM/WDA/WDS/RMNET 提供 IPv4 bearer；Radio AIDL（`sq2-radio`）作为唯一控制者，读取 QMI UIM 双物理卡槽状态与切换接口（`QMI_UIM_GET_SLOTS_STATUS` `0x0047` / `QMI_UIM_SWITCH_SLOT` `0x0046`，覆盖实体 Nano-SIM 与板载 eSIM/eUICC），并将当前激活卡槽（含真实 ATR、EID、ICCID 与卡状态）投影到 Android 单槽 `physicalSlotId=0`（适配 `config_num_physical_slots=1`），同时支持逻辑通道 APDU 透传（`0x0042` / `0x003B` / `0x003F`）。Android 管理 SIM、网络、APN 与移动数据；AOSP APN 表及固定来源位于 `probe/lte/overlay/`，保留用户已有 APN 编辑。
-5. `/bin/spx-esim-cli` 配合 **设置 -> 网络和互联网 -> SIM 与 eSIM**（亦可从 **高级设置 -> SIM 与 eSIM** 进入，纯 Wi-Fi 版 Model 2010 自动隐藏该入口）提供实体 Nano-SIM / 内置 eSIM 卡槽切换（持久化至 `/data/vendor/spx-advanced-control/sim_slot`，开机自动恢复）与 GSMA SGP.22 eSIM 配置文件管理（芯片信息/EID、配置列表、启用/停用/删除/备注名、ES9+ SM-DP+ 下载安装与通知回传）。
+4. IPA4.1/DPM/WDA/WDS/RMNET 提供 IPv4 数据连接。Radio AIDL（`sq2-radio`）只公布一个逻辑调制解调器、Android 卡槽 0 和端口 0，透传原生 eUICC 逻辑通道 APDU。不要把 QMI 输入编号直接上报 Android，也不要声明 DSDS 或 MEP。
+5. **设置 → 网络和互联网 → SIM 与 eSIM**（或 **高级设置 → SIM 与 eSIM**）只选择物理输入：Nano-SIM 为 1，内置 eUICC 为 2。切换会中断当前卡的数据，需用户确认；基带回读成功后才写入 `/data/vendor/spx-advanced-control/sim_slot`。已插入且正在使用的实体卡不会因陈旧的 eSIM 偏好被自动切走。
+6. 选择内置 eSIM 后进入 **打开 Android eSIM 管理**。唯一的配置管理服务是 `org.surface.euicc`（`SurfaceEuiccService`）。系统通过 `EuiccManager` 管理订阅，LPA 通过 `EuiccCardManager` 访问芯片。高级设置和 root 桥不处理激活码或配置文件，不提供第二条下载路径。无可用 eUICC 或原生 LPA 未挂载时不声明 eSIM 能力。
 
 ## 构建输入与限制
 
@@ -16,3 +17,5 @@
 - 私有固件、驱动模块与 Binder 链接库需由操作者提供，缺少必要输入时构建失败。
 - `ipa_sq2_lab.ko` 为当前实际驱动名。
 - 当前支持实体 Nano-SIM 与内置 eSIM（单活动槽切换）的 LTE IPv4 数据连接；不支持语音、SMS、IMS、5G 与 IPv6。
+
+- 原生 LPA 与特权权限白名单必须在同一系统分区。不可用普通 APK 侧载代替。HTTPS 使用系统证书和主机名校验。不能将识别设备等同于套餐已激活；实际下载和联网需另测。

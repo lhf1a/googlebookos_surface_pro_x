@@ -1,5 +1,6 @@
 """Import only the audited LTE/Radio delta; never transplant storage or identity."""
 import gzip
+import os
 import hashlib
 from pathlib import Path
 import zlib
@@ -37,7 +38,11 @@ def prepare(base, root, bundle, c):
     spec=importlib.util.spec_from_file_location('lte_source',root/'scripts/build-lte-source.py')
     compiler=importlib.util.module_from_spec(spec);spec.loader.exec_module(compiler)
     out, config=compiler.build(root,bundle)
-    delta={}
+    spec = importlib.util.spec_from_file_location('surface_lpa', root/'scripts/full_image_euicc.py')
+    lpa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lpa)
+    sdk = Path(os.environ.get('SQ2_ANDROID_SDK', '/root/.cache/sq2-graphics/sdk'))
+    delta = lpa.payload(sdk)
     def put(name,body,mode=0o100600):
         for parent in reversed(Path(name).parents):
             key=parent.as_posix()
@@ -70,6 +75,13 @@ def integrate(raw, delta, c):
     overlay = dict(delta)
     for n in HOOKS:
         overlay[n] = (before[n][0], hooked(before[n][1], n))
+    if 'bin/spx-euicc-stage' in delta:
+        mode, init = overlay['init']
+        anchor = b'exec native-handoff /newroot\n'
+        if init.count(anchor) != 1:
+            raise ValueError('Expected one Android handoff for SurfaceEuicc')
+        hook = b'/bin/spx-euicc-stage > /logs/euicc-stage.txt 2>&1 || echo SPX_EUICC_STAGE_SKIPPED\n'
+        overlay['init'] = mode, init.replace(anchor, hook + anchor)
     # EL2 uses a separate RMTFS launcher; disable verbose there as well.
     if 'bin/el2-rmtfs-start' in before:
         mode, body = before['bin/el2-rmtfs-start']

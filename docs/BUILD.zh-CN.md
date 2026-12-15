@@ -39,6 +39,7 @@ typec/services.jar                 # 共用 Android JAR，修正未知合盖状�
 
 | 组件 | 准备方式 | 说明 |
 | --- | --- | --- |
+| 原生 eSIM | [AOSP System SDK 35](https://android.googlesource.com/platform/prebuilts/sdk/+/refs/heads/main/35/system/android.jar) | 除公开 SDK 外，设置 `SPX_SYSTEM_SDK_JAR` 指向该 system/android.jar，或放在 `$SQ2_ANDROID_SDK/android-35/system/android.jar`。复用高级设置签名。见 [LTE](LTE-PRODUCT.zh-CN.md) |
 | 摄像头 | `scripts/build-spx-camera-bundle.py --inputs private/camera-build.json` | 源码生成；需匹配 AIDL/平台头/链接库，见 [CAMERA-BUILD](CAMERA-BUILD.zh-CN.md) |
 | 传感器 | `scripts/build-spx-sensor-bundle.py` | ALS/加速度/SLPI/RPC/overlay，见 [SENSORS](SENSORS.zh-CN.md) |
 | Type-C / 多屏 / ADB | 默认 `full_image_typec.py`，源码重编匹配模块 + 原生 Settings 入口 | 共用 services.jar 与 Java/smali/SDK 工具，见 [TYPEC](TYPEC.zh-CN.md) |

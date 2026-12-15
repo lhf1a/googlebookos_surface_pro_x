@@ -47,7 +47,11 @@ int main(int argc,char** argv) {
             assert(hex(switchSlotRequest(1,2))=="0101000102040002000000");
             rejects([]{switchSlotRequest(0,1);}); rejects([]{switchSlotRequest(1,0);});
             auto olcReq=openLogicalChannelRequest(1,"A0000005591010FFFFFFFF8900000100",0x00);
-            assert(hex(olcReq)=="0101000110110010A0000005591010FFFFFFFF890000010011040003000000");
+            assert(hex(olcReq)=="0101000110110010A0000005591010FFFFFFFF890000010011010002");
+            assert(hex(openLogicalChannelRequest(1,"",4))=="0101000111010001");
+            assert(hex(openLogicalChannelRequest(1,"",8))=="0101000111010004");
+            assert(hex(openLogicalChannelRequest(1,"",12))=="0101000111010000");
+            assert(hex(openLogicalChannelRequest(1,"",-1))=="01010001");
             Response olcResp;
             olcResp.fields[0x10]={1};
             olcResp.fields[0x11]={0x90,0x00};

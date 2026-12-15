@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +78,7 @@ public class EsimPolicyTest {{
             subprocess.run([
                 'javac', '--release', '8', '-encoding', 'UTF-8',
                 '-d', str(work),
-                str(ROOT / 'probe/advanced-control/EsimPolicy.java'),
+                str(ROOT / 'probe/euicc/EsimPolicy.java'),
                 str(harness),
             ], check=True)
             res = subprocess.run(
@@ -133,12 +134,6 @@ public class EsimPolicyTest {{
                 '    printf "%s\\n" "$2" > "$SLOT_FILE"\n'
                 '    printf \'{"active_physical_slot":%s,"euicc_slot":2,"euicc_eid":"89033023424310000000001516132641","card_state":1,"card_apps":0,"modem_mode":0,"slots":[]}\\n\' "$2"\n'
                 '    ;;\n'
-                '  list-profiles)\n'
-                '    printf \'{"profiles":[{"iccid":"89104100000018032071","state":"disabled","provider":"Test"}]}\\n\'\n'
-                '    ;;\n'
-                '  enable-profile)\n'
-                '    printf \'{"ok":true,"result":0}\\n\'\n'
-                '    ;;\n'
                 '  *)\n'
                 '    exit 1\n'
                 '    ;;\n'
@@ -146,7 +141,9 @@ public class EsimPolicyTest {{
             )
             mock_esim.chmod(0o755)
 
+            (root / 'home').mkdir()
             env = os.environ.copy()
+            env['SPX_AC_HOME_ROOT'] = str(root / 'home')
             env.update({
                 'SPX_AC_ROOT': str(data_root),
                 'SPX_AC_RUN': str(run_dir),
@@ -190,18 +187,29 @@ public class EsimPolicyTest {{
             run_once()
             self.assertEqual(slot_state_file.read_text().strip(), '2')
 
-            # 4. Reject invalid ICCID
-            (files_dir / 'request').write_text('esim-enable-profile\nnonce2\nnotanumber\n')
-            run_once()
-            reply = (files_dir / 'reply').read_text()
-            self.assertIn('ERROR', reply)
-            self.assertIn('invalid_iccid', reply)
+            # Profile operations may never bypass the Android subscription controller.
+            for command in ['esim-enable-profile', 'esim-list-profiles', 'esim-download-init']:
+                (files_dir / 'request').write_text(command + '\nnonce2\n89104100000018032071\n')
+                run_once()
+                self.assertIn('unknown_command', (files_dir / 'reply').read_text())
 
-            # 5. Accept valid ICCID
-            (files_dir / 'request').write_text('esim-enable-profile\nnonce3\n89104100000018032071\n')
+            # A stale saved eSIM preference must not displace an inserted pSIM.
+            mock_esim.write_text(mock_esim.read_text().replace('"absent"', '"present"'))
+            slot_state_file.write_text('1\n')
+            (files_dir / 'request').write_text('esim-status\nnonce3\n')
             run_once()
             self.assertIn('OK', (files_dir / 'reply').read_text())
-            self.assertIn('"ok":true', (files_dir / 'esim_result').read_text())
+            self.assertEqual(slot_state_file.read_text().strip(), '1')
+            self.assertIn('esim_phys_present=1', (files_dir / 'state').read_text())
+
+            # Positive command result but unchanged modem: no preference update.
+            pref = data_root / 'data/vendor/spx-advanced-control/sim_slot'
+            pref.write_text('physical\n')
+            mock_esim.write_text(mock_esim.read_text().replace('> "$SLOT_FILE"', '> /dev/null'))
+            (files_dir / 'request').write_text('esim-switch-slot\nnonce4\nesim\n')
+            run_once()
+            self.assertIn('esim_switch_unconfirmed', (files_dir / 'reply').read_text())
+            self.assertEqual(pref.read_text().strip(), 'physical')
 
             # 6. Verify Settings IA tile was enabled once for user 0 on LTE/eUICC
             pm_lines = [ln for ln in pm_log.read_text().splitlines() if ln.strip()]
@@ -230,8 +238,11 @@ public class EsimPolicyTest {{
         self.assertIn('com.android.settings.action.IA_SETTINGS', manifest)
         self.assertIn('com.android.settings.category.ia.wireless', manifest)
         self.assertIn('@drawable/ic_sim_esim', manifest)
-        self.assertIn('android:name=".QrScanActivity"', manifest)
-        self.assertIn('android.permission.CAMERA', manifest)
+        self.assertNotIn('android.permission.CAMERA', manifest)
+        self.assertIn('org.surface.euicc.OPEN_MANAGER', manifest)
+        lpa = (ROOT / 'probe/euicc/AndroidManifest.xml').read_text()
+        self.assertIn('org.surface.advancedcontrol.QrScanActivity', lpa)
+        self.assertIn('android.permission.CAMERA', lpa)
         self.assertTrue((ROOT / 'probe/advanced-control/res/drawable/ic_sim_esim.xml').is_file())
         en = (ROOT / 'probe/advanced-control/res/values/strings.xml').read_text(encoding='utf-8')
         zh = (ROOT / 'probe/advanced-control/res/values-zh/strings.xml').read_text(encoding='utf-8')
@@ -344,8 +355,8 @@ public class QrAndVaultTest {
             test_src.write_text(java_test, encoding='utf-8')
             subprocess.run(
                 ['javac', '--release', '8', '-encoding', 'UTF-8', '-d', str(d),
-                 str(ROOT / 'probe/advanced-control/QrCodec.java'),
-                 str(ROOT / 'probe/advanced-control/EsimPolicy.java'),
+                 str(ROOT / 'probe/euicc/QrCodec.java'),
+                 str(ROOT / 'probe/euicc/EsimPolicy.java'),
                  str(test_src)],
                 check=True, capture_output=True, text=True,
             )
@@ -354,6 +365,133 @@ public class QrAndVaultTest {
                 check=True, capture_output=True, text=True,
             )
             self.assertIn('PASS QrAndVaultTest', res.stdout)
+
+
+    def test_native_lpa_manifest_and_boundaries(self):
+        ns = '{http://schemas.android.com/apk/res/android}'
+        folder = ROOT / 'probe/euicc'
+        manifest = ET.parse(folder / 'AndroidManifest.xml')
+        service = manifest.find('application/service')
+        self.assertEqual(service.get(ns + 'permission'), 'android.permission.BIND_EUICC_SERVICE')
+        self.assertEqual(service.find('intent-filter/action').get(ns + 'name'),
+                         'android.service.euicc.EuiccService')
+        self.assertGreater(int(service.find('intent-filter').get(ns + 'priority')), 0)
+        for activity in manifest.findall('application/activity'):
+            if activity.get(ns + 'exported') == 'true':
+                self.assertEqual(activity.get(ns + 'permission'), 'android.permission.BIND_EUICC_SERVICE')
+        entry = manifest.find('application/activity-alias')
+        self.assertEqual(entry.get(ns + 'permission'), 'org.surface.euicc.OPEN_MANAGER')
+        self.assertEqual(manifest.find('permission').get(ns + 'protectionLevel'), 'signature')
+        allow = ET.parse(folder / 'privapp-permissions-surface-euicc.xml').find('privapp-permissions')
+        self.assertEqual(allow.get('package'), manifest.getroot().get('package'))
+        privileged = {p.get('name') for p in allow.findall('permission')}
+        self.assertEqual(privileged, {'android.permission.' + name for name in
+                                      ('WRITE_EMBEDDED_SUBSCRIPTIONS', 'READ_PRIVILEGED_PHONE_STATE')})
+        self.assertTrue(privileged.issubset({v.get(ns + 'name') for v in manifest.findall('uses-permission')}))
+        for src in folder.glob('*.java'):
+            code = src.read_text()
+            for banned in ('BridgeClient', 'setHostnameVerifier', 'X509TrustManager', 'setSimSlotMapping('):
+                self.assertNotIn(banned, code, src.name)
+        self.assertNotIn('esim-download-', (ROOT / 'probe/test2/spx-advanced-control-boot').read_text())
+        self.assertNotIn('openLogicalChannelRequest', (ROOT / 'probe/lte/spx-esim-cli.cpp').read_text())
+        self.assertNotIn('switchSlotRequest', (ROOT / 'probe/lte/sq2-radio.cpp').read_text())
+
+    def test_euicc_metadata_rejects_malformed_and_duplicate_tlvs(self):
+        java = r"""
+package org.surface.advancedcontrol;
+import java.io.IOException;
+public class BerTest {
+    public static void main(String[] args) throws Exception {
+        String id = Ber.parse(EsimPolicy.hexToBytes("BF250C5A0A981014000000813002F7"), 0xbf25).iccid();
+        if (!id.equals("8901410000001803207")) throw new AssertionError("ICCID");
+        for (String raw : new String[]{"BF250A5A", "BF25800000", "BF250C5A0A981014000000813002A7",
+                "BF25045A005A00", "BF25005A00", "BF2500", "1F80"}) {
+            try {
+                Ber.parse(EsimPolicy.hexToBytes(raw), 0xbf25).iccid();
+                throw new AssertionError(raw);
+            } catch (IOException expected) {}
+        }
+        byte[] longForm = new byte[132];
+        longForm[0]=(byte)0xbf; longForm[1]=0x22; longForm[2]=(byte)0x81; longForm[3]=(byte)128;
+        if (Ber.parse(longForm, 0xbf22).value.length != 128) throw new AssertionError();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            test = Path(d) / 'BerTest.java'
+            test.write_text(java)
+            subprocess.run(['javac', '--release', '8', '-d', d, str(ROOT / 'probe/euicc/Ber.java'),
+                            str(ROOT / 'probe/euicc/EsimPolicy.java'), str(test)], check=True)
+            subprocess.run(['java', '-cp', d, 'org.surface.advancedcontrol.BerTest'], check=True)
+
+    def test_euicc_stage_publishes_only_after_both_mounts(self):
+        # Replace only the absolute path prefix and the mount/guard commands.
+        # Run in a disposable tree; fixtures cannot change host mounts.
+        import re
+        import shutil
+        stage = (ROOT / 'probe/euicc/spx-euicc-stage').read_text()
+        feature = 'android.hardware.telephony.euicc'
+        for mode in ('physical', 'esim', 'wifi', 'no-chip', 'failed-mount'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                vendor = d / 'newroot/vendor'
+                perm = vendor / 'etc/permissions'
+                system = d / 'newroot/system'
+                for path in (perm / 'noRil', vendor / 'etc/vintf/manifest', d / 'bin', d / 'etc/spx-euicc',
+                             d / 'newroot/debug_ramdisk', d / 'proc', d / 'run', system / 'priv-app',
+                             system / 'etc/permissions'):
+                    path.mkdir(parents=True, exist_ok=True)
+                (d / 'proc/mounts').write_text('overlay ' + str(vendor) + ' overlay rw\n')
+                (vendor / 'etc/vintf/manifest/sq2-radio.xml').touch()
+                (d / 'run/lte-unit-seeded').touch()
+                (d / 'etc/spx-euicc/SurfaceEuicc.apk').write_bytes(b'apk fixture')
+                xml = 'privapp-permissions-surface-euicc.xml'
+                shutil.copyfile(ROOT / 'probe/euicc' / xml, d / 'etc/spx-euicc' / xml)
+                f = perm / 'sq2-radio-features.xml'
+                x = perm / 'noRil/apq_excluded_telephony_features.xml'
+                f.write_text('<permissions>\n</permissions>\n')
+                x.write_text('<permissions>\n<unavailable-feature name="' + feature + '"/>\n'
+                             '<unavailable-feature name="' + feature + '.mep"/>\n</permissions>\n')
+                slot = 2 if mode == 'esim' else 1
+                chip = 0 if mode == 'no-chip' else 2
+                for name, text in {
+                    'lte-unit-guard': 'exit 1' if mode == 'wifi' else 'exit 0',
+                    'spx-advanced-control-boot': 'exit 99',
+                    'spx-esim-cli': 'test "$*" = status || exit 2\necho \'{"active_physical_slot":%s,'
+                                    '"euicc_slot":%s,"slots":[]}\'' % (slot, chip)
+                }.items():
+                    dest = d / 'bin' / name
+                    dest.write_text('#!/bin/sh\n' + text + '\n')
+                    dest.chmod(0o755)
+                script = re.sub(r'(?<![\w$])/(?:newroot|etc/spx-euicc|proc/mounts|run/lte-unit-seeded|bin/spx-[a-z-]+)\b',
+                                lambda m: tmp + m[0], stage)
+                fake = r'''
+mount() {
+    printf '%s\n' "$*" >> "$LOG"
+    case "$*" in *priv-app*) [ "$MODE" != failed-mount ] || return 1;; esac
+    return 0
+}
+umount() { echo "unmount $*" >> "$LOG"; }
+'''
+                log = d / 'mounts.log'
+                result = subprocess.run(['sh', '-c', fake + script], timeout=10,
+                                        env={'PATH': str(d / 'bin') + ':/usr/bin:/bin',
+                                             'MODE': mode, 'LOG': str(log)})
+                self.assertEqual(result.returncode, int(mode == 'failed-mount'))
+                enabled = mode in ('physical', 'esim')
+                have = [v.get('name') for v in ET.parse(f).findall('feature')]
+                veto = [v.get('name') for v in ET.parse(x).findall('unavailable-feature')]
+                self.assertEqual(have.count(feature), int(enabled))
+                self.assertEqual(feature in veto, not enabled)
+                self.assertIn(feature + '.mep', veto)
+                if enabled or mode == 'failed-mount':
+                    lines = log.read_text().splitlines()
+                    self.assertIn('etc/permissions', lines[0])
+                    self.assertIn('priv-app', lines[1])
+                    if not enabled:
+                        self.assertTrue(lines[-1].startswith('unmount '))
+                else:
+                    self.assertFalse(log.exists())
 
     def test_sq2_radio_projects_active_slot_to_single_android_slot(self):
         src = (ROOT / 'probe/lte/sq2-radio.cpp').read_text(encoding='utf-8')

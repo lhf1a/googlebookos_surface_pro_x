@@ -19,8 +19,8 @@ final class EsimStrings {
     }
 
     String subtitle() {
-        return t("切换实体 Nano-SIM / 内置 eSIM，并管理 eSIM 配置文件",
-                "Switch between physical Nano-SIM and built-in eSIM, and manage eSIM profiles");
+        return t("实体 SIM 与 eSIM 只能启用一张；切换不会删除已下载的配置。",
+                "One active SIM at a time. Switching keeps your installed profiles.");
     }
 
     String homeSubtitle(boolean available, int activeSlot, int euiccSlot, boolean physPresent, String savedSlot) {

@@ -97,10 +97,9 @@ Surface Pro X 移植版内置 **高级设置（`SurfaceAdvancedControl.apk`，`o
 
 ### 3.6 SIM 与 eSIM
 
-- **系统设置原生入口集成**：在具备板载 eUICC 的 LTE 机型上，`spx-advanced-control-boot` 自动启用 `org.surface.advancedcontrol/.EsimSettingsTile`（`IA_SETTINGS` → `com.android.settings.category.ia.wireless`），将 **SIM 与 eSIM** 直接注入系统 **设置 -> 网络和互联网** 中紧邻 **SIM 卡** 的位置（纯 Wi-Fi 机型 Model 2010 自动保持隐藏）。
-- **活动 SIM 卡槽切换**：通过 `/bin/spx-esim-cli`（`QMI_UIM_SWITCH_SLOT` `0x0046`）在实体 Nano-SIM（卡槽 1）与内置 eSIM / eUICC（卡槽 2）间切换单活动逻辑槽，并将选择持久化至 `/data/vendor/spx-advanced-control/sim_slot`，每次正常开机自动恢复（救援模式及无基带 Wi-Fi 版 Model 2010 自动跳过）。
-- **GSMA SGP.22 配置文件、二维码导入与导出转移**：列出已安装 eSIM 配置（默认折叠出厂/测试配置，可手动展开），支持启用/停用/修改备注名/删除配置；支持通过 Camera2 摄像头实时扫码（`QrScanActivity`）、从相册/截图导入二维码图片（内置纯 Java ISO 18004 `QrCodec`）或手动输入 `LPA:1$<SM-DP+>$<MatchingID>`（含可选确认码）下载安装新配置；支持导出本机 EID 二维码或已保存的可复用激活码二维码（可保存 PNG 图片），并提供“停用 → 删除 → 自动回传运营商删除通知 → 保留转移二维码”的引导式换机释放流程（受 GSMA SGP.22 芯片安全规范限制，无法从 eUICC 直接读出运营商私钥）。
-- **芯片信息**：位于页面底部，显示 32 位 EID（支持一键复制与 EID 二维码导出）、GSMA SGP.22 版本、固件版本及默认 SM-DS 地址。
+- 在 **设置 → 网络和互联网 → SIM 与 eSIM** 或 **高级设置 → SIM 与 eSIM** 确认当前卡并选择实体 Nano-SIM 或内置 eSIM。只能启用一张卡，切卡会断开当前移动数据，但不删除配置。
+- 选中内置 eSIM 后点 **打开 Android eSIM 管理**，由系统原生 LPA 管理配置、EID、扫码、图片导入及手动激活。激活码默认不保存。已安装配置不能导出运营商密钥；删除前务必确认运营商的重新下载政策。
+- APN、移动数据和漫游使用 Android 原生网络设置。高级设置不提供旧版配置下载或管理回退。参见 [LTE 产品路径](LTE-PRODUCT.zh-CN.md)。
 
 ### 3.7 系统更新
 

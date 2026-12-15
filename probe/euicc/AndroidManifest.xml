@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.surface.euicc"
+    android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+    <permission android:name="org.surface.euicc.OPEN_MANAGER" android:protectionLevel="signature"/>
+    <uses-permission android:name="android.permission.WRITE_EMBEDDED_SUBSCRIPTIONS"/>
+    <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.telephony.euicc"/>
+    <queries>
+        <package android:name="org.surface.advancedcontrol"/>
+        <intent><action android:name="android.settings.MOBILE_NETWORK_LIST"/></intent>
+    </queries>
+    <application android:label="Surface eSIM" android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:usesCleartextTraffic="false">
+        <service android:name="org.surface.advancedcontrol.SurfaceEuiccService"
+            android:exported="true" android:permission="android.permission.BIND_EUICC_SERVICE"
+            android:directBootAware="true">
+            <intent-filter android:priority="100">
+                <action android:name="android.service.euicc.EuiccService"/>
+            </intent-filter>
+        </service>
+        <activity android:name="org.surface.advancedcontrol.QrScanActivity" android:exported="false"/>
+        <activity android:name="org.surface.advancedcontrol.EsimActivity"
+            android:permission="android.permission.BIND_EUICC_SERVICE" android:exported="true">
+            <intent-filter android:priority="100">
+                <action android:name="android.service.euicc.action.MANAGE_EMBEDDED_SUBSCRIPTIONS"/>
+                <action android:name="android.service.euicc.action.PROVISION_EMBEDDED_SUBSCRIPTION"/>
+                <category android:name="android.service.euicc.category.EUICC_UI"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+        <activity-alias android:name=".NativeEntry" android:targetActivity="org.surface.advancedcontrol.EsimActivity"
+            android:permission="org.surface.euicc.OPEN_MANAGER" android:exported="true"/>
+        <activity android:name="org.surface.advancedcontrol.ResolutionActivity" android:exported="true"
+            android:permission="android.permission.BIND_EUICC_SERVICE"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.Alert">
+            <intent-filter android:priority="100">
+                <action android:name="android.service.euicc.action.RESOLVE_DEACTIVATE_SIM"/>
+                <action android:name="android.service.euicc.action.RESOLVE_NO_PRIVILEGES"/>
+                <action android:name="android.service.euicc.action.RESOLVE_CONFIRMATION_CODE"/>
+                <action android:name="android.service.euicc.action.RESOLVE_RESOLVABLE_ERRORS"/>
+                <category android:name="android.service.euicc.category.EUICC_UI"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

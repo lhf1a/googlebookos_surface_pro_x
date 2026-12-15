@@ -1,0 +1,6 @@
+<permissions>
+    <privapp-permissions package="org.surface.euicc">
+        <permission name="android.permission.WRITE_EMBEDDED_SUBSCRIPTIONS"/>
+        <permission name="android.permission.READ_PRIVILEGED_PHONE_STATE"/>
+    </privapp-permissions>
+</permissions>

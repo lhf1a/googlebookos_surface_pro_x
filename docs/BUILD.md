@@ -39,6 +39,7 @@ Component input sources:
 
 | Component | Preparation | Notes |
 | --- | --- | --- |
+| Native eSIM | [AOSP System SDK 35](https://android.googlesource.com/platform/prebuilts/sdk/+/refs/heads/main/35/system/android.jar) | In addition to the public SDK, point `SPX_SYSTEM_SDK_JAR` at system/android.jar or place it under `$SQ2_ANDROID_SDK/android-35/system/android.jar`. Reuse the Advanced Settings key. See [LTE](LTE-PRODUCT.md) |
 | Camera | `scripts/build-spx-camera-bundle.py --inputs private/camera-build.json` | Built from source; requires matching AIDL/platform headers/libs, see [CAMERA-BUILD](CAMERA-BUILD.md) |
 | Sensors | `scripts/build-spx-sensor-bundle.py` | ALS/accelerometer/SLPI/RPC/overlay, see [SENSORS](SENSORS.md) |
 | Type-C / Multi-display / ADB | Default `full_image_typec.py`, rebuilds matching modules from source + native Settings entry | Shared `services.jar` and Java/smali/SDK tools, see [TYPEC](TYPEC.md) |

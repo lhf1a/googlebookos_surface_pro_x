@@ -326,15 +326,15 @@ inline Bytes openLogicalChannelRequest(uint8_t slot, const std::string& aidHex, 
         tlv(q, 0x10, v);
     }
     if(p2>=0) {
-        uint32_t fci=0;
+        uint8_t fci=0;
         switch(p2 & 0x0c) {
-            case 0x00: fci=3; break; // FCI
+            case 0x00: fci=2; break; // FCI
             case 0x04: fci=1; break; // FCP
-            case 0x08: fci=2; break; // FMD
+            case 0x08: fci=4; break; // FMD
             case 0x0c: fci=0; break; // NO_DATA
         }
-        Bytes fv; put32(fv, fci);
-        tlv(q, 0x11, fv);
+        // QMI UIM Open Logical Channel 0x42: TLV 0x11 is one byte.
+        tlv(q, 0x11, {fci});
     }
     return q;
 }

@@ -201,15 +201,18 @@ def install(records, bodies, new_record, *, private: Path | None = None,
                 updated['qmi_data'] = QMI_DATA_TARGET
 
     if RADIO_BIN_TARGET in bodies or ESIM_CLI_TARGET in bodies:
-        if esim_cli is None and ESIM_CLI_SRC.is_file():
-            cxx = os.environ.get('SPX_ESIM_CROSS_CXX', 'aarch64-linux-gnu-g++')
-            if shutil.which(cxx):
-                esim_cli = build_esim_cli()
-        if esim_cli is not None:
-            _verify_arm64_elf(esim_cli, ESIM_CLI_TARGET)
-            bodies[ESIM_CLI_TARGET] = esim_cli
-            records[ESIM_CLI_TARGET] = new_record(0o100755)
-            updated['esim_cli'] = ESIM_CLI_TARGET
+        if esim_cli is None:
+            esim_cli = build_esim_cli()
+        _verify_arm64_elf(esim_cli, ESIM_CLI_TARGET)
+        bodies[ESIM_CLI_TARGET] = esim_cli
+        records[ESIM_CLI_TARGET] = new_record(0o100755)
+        updated['esim_cli'] = ESIM_CLI_TARGET
+
+    if RADIO_BIN_TARGET in bodies and 'init' in bodies:
+        if 'radio_bin' not in updated or 'radio_overlay' not in updated:
+            raise RuntimeError('Native eSIM requires the current Radio HAL and single-slot overlay')
+        import full_image_euicc
+        updated['euicc_service'] = full_image_euicc.install(records, bodies, new_record, _find_sdk())
 
     return updated
 

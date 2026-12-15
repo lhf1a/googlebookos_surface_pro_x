@@ -97,10 +97,9 @@ See [Hall Sensor + OV7251 IR Face Unlock Implementation Plan](IR-HALL-FACE-UNLOC
 
 ### 3.6 SIM & eSIM
 
-- **Native Settings Integration**: On LTE models with an onboard eUICC, `spx-advanced-control-boot` automatically enables the `org.surface.advancedcontrol/.EsimSettingsTile` (`IA_SETTINGS` → `com.android.settings.category.ia.wireless`) so **SIM & eSIM** appears directly inside Android **Settings -> Network & internet** next to **SIMs** (disabled automatically on Wi-Fi-only Model 2010).
-- **Active SIM Slot Switching**: Switches the modem's single active logical slot between Physical Nano-SIM (Slot 1) and Built-in eSIM / eUICC (Slot 2) via `/bin/spx-esim-cli` (`QMI_UIM_SWITCH_SLOT` `0x0046`), persisting the selection to `/data/vendor/spx-advanced-control/sim_slot` and restoring it automatically on normal boot (skipped in Rescue Mode and on Wi-Fi-only Model 2010).
-- **GSMA SGP.22 Profile, QR Import & Export/Transfer**: Lists installed eSIM profiles (hiding factory/test profiles by default with an optional toggle), supports enabling/disabling/renaming/deleting profiles, importing new profiles via live Camera2 QR scan (`QrScanActivity`), gallery/screenshot QR image decoding (`QrCodec`), or manual `LPA:1$<SM-DP+>$<MatchingID>` entry (with optional confirmation code), exporting the device EID QR code or saved reusable profile activation-code QR as crisp PNG images, and a guided GSMA release-and-transfer flow (disable -> delete -> send carrier delete notification -> display transfer QR). By GSMA SGP.22 hardware security design, carrier keys cannot be read out of the eUICC chip directly.
-- **Chip Information**: Placed at the bottom of the screen; displays the 32-digit EID (with one-tap copy and EID QR code), GSMA SGP.22 version, firmware version, and root SM-DS address.
+- Use **Settings → Network & internet → SIM & eSIM** or **Advanced Settings → SIM & eSIM** to select the nano-SIM or eUICC. Only one can be active; switching disconnects mobile data without deleting profiles.
+- Select the eUICC and **Open Android eSIM manager**. The system LPA manages profiles, the EID, camera and image QR import and manual activation. Saving an activation code is opt-in. Carrier keys cannot be exported; check re-download rules before deleting a profile.
+- Android network settings manage data, APN and roaming. There is no legacy profile or download fallback. See [LTE product path](LTE-PRODUCT.md).
 
 ### 3.7 System update
 
