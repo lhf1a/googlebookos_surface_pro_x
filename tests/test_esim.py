@@ -431,7 +431,9 @@ public class BerTest {
         import shutil
         stage = (ROOT / 'probe/euicc/spx-euicc-stage').read_text()
         feature = 'android.hardware.telephony.euicc'
-        for mode in ('physical', 'esim', 'wifi', 'no-chip', 'failed-mount'):
+        for mode in ('physical', 'esim', 'wifi', 'no-chip', 'failed-mount', 'gnss', 'face',
+                     'foreign-feature', 'other-permission', 'priv-app-child', 'rebind-fail',
+                     'app-fail-after-rebind'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 vendor = d / 'newroot/vendor'
@@ -441,7 +443,21 @@ public class BerTest {
                              d / 'newroot/debug_ramdisk', d / 'proc', d / 'run', system / 'priv-app',
                              system / 'etc/permissions'):
                     path.mkdir(parents=True, exist_ok=True)
-                (d / 'proc/mounts').write_text('overlay ' + str(vendor) + ' overlay rw\n')
+                mount_lines = ['overlay ' + str(vendor) + ' overlay rw\n']
+                mounted = system / 'etc/permissions/features.xml'
+                if mode in ('gnss', 'face', 'foreign-feature', 'rebind-fail', 'app-fail-after-rebind'):
+                    earlier = d / 'newroot/debug_ramdisk' / ('spx-face-features.xml' if mode == 'face'
+                                                              else 'spx-gnss-features.xml')
+                    earlier.write_text('<permissions><!-- merged features --></permissions>\n')
+                    if mode == 'foreign-feature':
+                        shutil.copyfile(earlier, mounted)  # identical bytes, different inode
+                    else:
+                        os.link(earlier, mounted)
+                    mount_lines.append('tmpfs ' + str(mounted) + ' tmpfs rw 0 0\n')
+                if mode in ('other-permission', 'priv-app-child'):
+                    conflict = 'priv-app/Existing' if mode == 'priv-app-child' else 'etc/permissions/other.xml'
+                    mount_lines.append('tmpfs ' + str(system / conflict) + ' tmpfs rw 0 0\n')
+                (d / 'proc/mounts').write_text(''.join(mount_lines))
                 (vendor / 'etc/vintf/manifest/sq2-radio.xml').touch()
                 (d / 'run/lte-unit-seeded').touch()
                 (d / 'etc/spx-euicc/SurfaceEuicc.apk').write_bytes(b'apk fixture')
@@ -468,7 +484,10 @@ public class BerTest {
                 fake = r'''
 mount() {
     printf '%s\n' "$*" >> "$LOG"
-    case "$*" in *priv-app*) [ "$MODE" != failed-mount ] || return 1;; esac
+    case "$*" in
+        *priv-app*) [ "$MODE" != failed-mount ] && [ "$MODE" != app-fail-after-rebind ] || return 1;;
+        --bind*) [ "$MODE" != rebind-fail ] || return 1;;
+    esac
     return 0
 }
 umount() { echo "unmount $*" >> "$LOG"; }
@@ -477,21 +496,32 @@ umount() { echo "unmount $*" >> "$LOG"; }
                 result = subprocess.run(['sh', '-c', fake + script], timeout=10,
                                         env={'PATH': str(d / 'bin') + ':/usr/bin:/bin',
                                              'MODE': mode, 'LOG': str(log)})
-                self.assertEqual(result.returncode, int(mode == 'failed-mount'))
-                enabled = mode in ('physical', 'esim')
+                failed = mode in ('failed-mount', 'foreign-feature', 'other-permission',
+                                  'priv-app-child', 'rebind-fail', 'app-fail-after-rebind')
+                self.assertEqual(result.returncode, int(failed), mode)
+                enabled = mode in ('physical', 'esim', 'gnss', 'face')
                 have = [v.get('name') for v in ET.parse(f).findall('feature')]
                 veto = [v.get('name') for v in ET.parse(x).findall('unavailable-feature')]
                 self.assertEqual(have.count(feature), int(enabled))
                 self.assertEqual(feature in veto, not enabled)
                 self.assertIn(feature + '.mep', veto)
-                if enabled or mode == 'failed-mount':
-                    lines = log.read_text().splitlines()
-                    self.assertIn('etc/permissions', lines[0])
+                if not enabled and mode not in ('failed-mount', 'rebind-fail', 'app-fail-after-rebind'):
+                    self.assertFalse(log.exists())
+                    continue
+                lines = log.read_text().splitlines()
+                self.assertIn('etc/permissions', lines[0])
+                if mode in ('gnss', 'face', 'rebind-fail', 'app-fail-after-rebind'):
+                    self.assertEqual(lines[1], f'--bind {earlier} {mounted}')
+                    if mode == 'rebind-fail':
+                        self.assertEqual(lines[2:], ['unmount ' + str(mounted.parent)])
+                        continue
+                    self.assertIn('priv-app', lines[2])
+                    if mode == 'app-fail-after-rebind':
+                        self.assertEqual(lines[3:], ['unmount ' + str(mounted), 'unmount ' + str(mounted.parent)])
+                else:
                     self.assertIn('priv-app', lines[1])
                     if not enabled:
                         self.assertTrue(lines[-1].startswith('unmount '))
-                else:
-                    self.assertFalse(log.exists())
 
     def test_sq2_radio_projects_active_slot_to_single_android_slot(self):
         src = (ROOT / 'probe/lte/sq2-radio.cpp').read_text(encoding='utf-8')

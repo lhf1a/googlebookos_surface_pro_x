@@ -1,24 +1,47 @@
 #!/bin/busybox sh
 # Stage the native LPA before Android scans permissions and applications.
 set -eu
-lte-unit-guard || exit 0
-[ -f /run/lte-unit-seeded ] || exit 0
-[ -f /newroot/vendor/etc/vintf/manifest/sq2-radio.xml ] || exit 0
-[ -x /bin/spx-advanced-control-boot ] && [ -x /bin/spx-esim-cli ] || exit 0
-grep -q '^overlay /newroot/vendor overlay ' /proc/mounts || exit 1
-slots=$(timeout 6 /bin/spx-esim-cli status 2>/dev/null) || exit 0
-case "$slots" in *'"euicc_slot":2,'*) ;; *) exit 0;; esac
+skip() { echo "SPX_EUICC_SKIPPED: $1"; exit 0; }
+fail() { echo "SPX_EUICC_FAILED: $1" >&2; exit 1; }
+
+lte-unit-guard || skip non_lte_or_rescue
+[ -f /run/lte-unit-seeded ] || skip lte_not_seeded
+[ -f /newroot/vendor/etc/vintf/manifest/sq2-radio.xml ] || skip no_radio
+[ -x /bin/spx-advanced-control-boot ] && [ -x /bin/spx-esim-cli ] || fail missing_selector
+grep -q '^overlay /newroot/vendor overlay ' /proc/mounts || fail vendor_not_staged
+slots=$(timeout 6 /bin/spx-esim-cli status 2>/dev/null) || skip uim_unavailable
+case "$slots" in *'"euicc_slot":2,'*) ;; *) skip no_euicc;; esac
 unset slots
 
-# Keep the allowlist and APK on the same non-vendor partition. Never mask
-# single-user or other per-app mounts that may exist on the donor.
 src=/etc/spx-euicc
 dst=/newroot/system
-if awk -v d="$dst" '$2 ~ ("^" d "/(priv-app|etc/permissions)(/|$)") {hit=1} END {exit !hit}' /proc/mounts; then
-    exit 1
+perms=$dst/etc/permissions
+[ -d "$dst/priv-app" ] && [ -d "$perms" ] || fail missing_system_dirs
+[ ! -e "$dst/priv-app/SurfaceEuicc" ] || fail lpa_exists
+[ ! -e "$perms/privapp-permissions-surface-euicc.xml" ] || fail allowlist_exists
+
+# Face and GNSS may successively bind features.xml before radio startup.
+# Preserve the effective file, not the underlying donor file. Refuse every
+# other nested mount, including any unrelated replacement of features.xml.
+feature_file=$perms/features.xml
+overlaps=$(awk -v d="$dst" '
+    $2 == d "/priv-app" || index($2, d "/priv-app/") == 1 ||
+    $2 == d "/etc/permissions" || index($2, d "/etc/permissions/") == 1 {
+        if ($2 != d "/etc/permissions/features.xml") exit 1
+        matched = 1
+    }
+    END {if (matched) print "features"}
+' /proc/mounts) || fail conflicting_system_mount
+binding=
+if [ "$overlaps" = features ]; then
+    for staged in /newroot/debug_ramdisk/spx-gnss-features.xml /newroot/debug_ramdisk/spx-face-features.xml; do
+        if [ -f "$staged" ] && [ ! -L "$staged" ] && [ "$feature_file" -ef "$staged" ]; then
+            binding=$staged
+            break
+        fi
+    done
+    [ -n "$binding" ] || fail unknown_feature_mount
 fi
-[ -d "$dst/priv-app" ] && [ -d "$dst/etc/permissions" ] || exit 1
-[ ! -e "$dst/priv-app/SurfaceEuicc" ] || exit 1
 base=/newroot/debug_ramdisk/surface-euicc
 mkdir -m 755 "$base"
 mkdir -p "$base/apps/SurfaceEuicc" "$base/permissions"
@@ -30,10 +53,22 @@ chmod 644 "$apk" "$base/permissions/"*.xml
 if [ "$(date +%s)" -lt 1577836800 ]; then
     touch -t 202601010000 "$apk" "$base/apps/SurfaceEuicc"
 fi
-mount -t overlay overlay -o "ro,lowerdir=$base/permissions:$dst/etc/permissions" "$dst/etc/permissions"
+mount -t overlay overlay -o "ro,lowerdir=$base/permissions:$perms" "$perms" || fail permission_overlay
+if [ -n "$binding" ]; then
+    if ! mount --bind "$binding" "$feature_file"; then
+        umount "$perms"
+        fail feature_rebind
+    fi
+    if [ ! "$binding" -ef "$feature_file" ]; then
+        umount "$feature_file"
+        umount "$perms"
+        fail feature_mismatch
+    fi
+fi
 if ! mount -t overlay overlay -o "ro,lowerdir=$base/apps:$dst/priv-app" "$dst/priv-app"; then
-    umount "$dst/etc/permissions"
-    exit 1
+    if [ -n "$binding" ]; then umount "$feature_file"; fi
+    umount "$perms"
+    fail app_overlay
 fi
 
 # Advertise only after the native service and its permissions are present.
@@ -46,3 +81,4 @@ fi
 if [ -f "$veto" ]; then
     sed -i '/name="android\.hardware\.telephony\.euicc"/d' "$veto"
 fi
+echo SPX_EUICC_STAGED
