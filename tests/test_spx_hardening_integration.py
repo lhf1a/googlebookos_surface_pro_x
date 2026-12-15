@@ -104,44 +104,58 @@ class SpxHardeningIntegrationTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<H', blob1, 18)[0], 183)
 
     def test_boot_hardening_rewrites_init_and_is_idempotent(self):
-        ref_init = (ROOT / 'probe/test2/init-googlebook-native').read_bytes()
-        subprocess.run(['sh', '-n'], input=ref_init, check=True, capture_output=True)
-        self.assertIn(fi.BOOT_CMDLINE_NEW, ref_init)
-        self.assertNotIn(fi.BOOT_CMDLINE_OLD, ref_init)
-        self.assertIn(fi.PROC_HIDEPID_LINE, ref_init)
+        expected = b'androidboot.verifiedbootstate=orange androidboot.vbmeta.device_state=unlocked'
+        prefix = b"echo 'androidboot.hardware=android-desktop "
+        suffix = b" androidboot.slot_suffix=_a' > /run/android-cmdline\n"
+        untouched = b'cat /proc/cmdline >> /run/android-cmdline\n'
+        reference = (ROOT / 'probe/test2/init-googlebook-native').read_bytes()
+        self.assertIn(expected, reference)
+        self.assertNotIn(b'androidboot.flash.locked=', reference)
+        self.assertNotIn(b'androidboot.selinux=permissive', reference)
+        self.assertIn(fi.PROC_HIDEPID_LINE, reference)
+        samples = [reference]
+        for state in (expected, fi.SPX_LEGACY_STATE, fi.SPX_INCOMPATIBLE_STATE):
+            samples.append(b'#!/bin/busybox sh\n' + prefix + state + suffix + untouched +
+                           fi.PROC_RBIND_LINE + b'exec native-handoff /newroot\n')
+        real = ROOT / 'private/build-inputs/full-image-runtime/files/init'
+        if real.is_file():
+            samples.append(real.read_bytes())
+        for before in samples:
+            bodies = {'init': before}
+            status = fi.apply_boot_hardening(bodies)
+            self.assertEqual(status, {'cmdline_hardened': True, 'proc_hidepid': True})
+            result = bodies['init']
+            self.assertEqual(result.count(expected), 1)
+            self.assertNotIn(b'androidboot.selinux=permissive', result)
+            self.assertNotIn(b'androidboot.flash.locked=', result)
+            self.assertNotIn(b'androidboot.verifiedbootstate=green', result)
+            self.assertIn(untouched, result)
+            self.assertEqual(result.count(fi.PROC_HIDEPID_LINE), 1)
+            self.assertEqual(fi.apply_boot_hardening(bodies), status)
+            self.assertEqual(bodies['init'], result)
+            subprocess.run(['sh', '-n'], input=result, check=True, capture_output=True)
 
-        legacy_init = (
-            b'#!/bin/busybox sh\n'
-            b"echo 'androidboot.hardware=android-desktop "
-            + fi.BOOT_CMDLINE_OLD
-            + b" androidboot.slot_suffix=_a' > /run/android-cmdline\n"
-            + fi.PROC_RBIND_LINE
-            + b'exec native-handoff /newroot\n'
-        )
-        bodies = {'init': legacy_init}
-        r1 = fi.apply_boot_hardening(bodies)
-        self.assertEqual(r1, {'cmdline_hardened': True, 'proc_hidepid': True})
-        self.assertIn(fi.BOOT_CMDLINE_NEW, bodies['init'])
-        self.assertNotIn(b'androidboot.selinux=permissive', bodies['init'])
-        self.assertEqual(bodies['init'].count(fi.PROC_HIDEPID_LINE), 1)
+    def test_boot_state_conflicts_fail_closed(self):
+        line = (b"echo 'androidboot.hardware=android-desktop " + fi.SPX_UEFI_STATE +
+                b" androidboot.slot_suffix=_a' > /run/android-cmdline\n")
+        for invalid in (line + line, line.replace(b'orange', b'unknown'),
+                        line.replace(b'androidboot.slot_suffix', b'androidboot.flash.locked=1 androidboot.slot_suffix')):
+            with self.assertRaises(ValueError):
+                fi.apply_boot_hardening({'init': invalid})
+        # Do not rewrite a platform-provided state or an unrelated init.
+        other = b'#!/bin/sh\n# ' + fi.SPX_INCOMPATIBLE_STATE + b'\n' + fi.ANCHOR
+        bodies = {'init': other}
+        self.assertEqual(fi.apply_boot_hardening(bodies), {'cmdline_hardened': False, 'proc_hidepid': False})
+        self.assertEqual(other, bodies['init'])
 
-        after_first = bodies['init']
-        r2 = fi.apply_boot_hardening(bodies)
-        self.assertEqual(r2, {'cmdline_hardened': True, 'proc_hidepid': True})
-        self.assertEqual(bodies['init'], after_first)
-
-        minimal = {'init': b'#!/bin/sh\n' + fi.ANCHOR}
-        self.assertEqual(fi.apply_boot_hardening(minimal), {'cmdline_hardened': False, 'proc_hidepid': False})
-
-        real_init = ROOT / 'private/build-inputs/full-image-runtime/files/init'
-        if real_init.is_file():
-            real_bodies = {'init': real_init.read_bytes()}
-            rr = fi.apply_boot_hardening(real_bodies)
-            self.assertEqual(rr, {'cmdline_hardened': True, 'proc_hidepid': True})
-            self.assertNotIn(b'androidboot.selinux=permissive', real_bodies['init'])
-            self.assertNotIn(b'androidboot.verifiedbootstate=orange', real_bodies['init'])
-            self.assertIn(b'androidboot.verifiedbootstate=green', real_bodies['init'])
-            self.assertIn(fi.PROC_HIDEPID_LINE, real_bodies['init'])
+    def test_bundled_hooks_do_not_rewrite_boot_trust(self):
+        for hook in (ROOT / 'configs/ksu-seed').glob('*.sh'):
+            text = hook.read_text()
+            self.assertNotIn('ro.boot.', text, hook.name)
+            self.assertNotIn('androidboot.', text, hook.name)
+            self.assertNotIn('> /proc/cmdline', text, hook.name)
+            subprocess.run(['sh', '-n', str(hook)], check=True)
+        self.assertIn('hidepid=', (ROOT / 'configs/ksu-seed/20_spx_hardening.sh').read_text())
 
     def test_compile_kernel_passes_neutral_kbuild_user_and_host(self):
         import argparse

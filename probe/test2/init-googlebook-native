@@ -172,8 +172,8 @@ mount -t binder binder /dev/binderfs || fail binderfs
 binder-setup || fail binder-nodes
 for name in binder hwbinder vndbinder; do ln -sf /dev/binderfs/$name /dev/$name; chmod 666 /dev/binderfs/$name; done
 mount -t selinuxfs selinuxfs /sys/fs/selinux || fail selinuxfs
-# Generated boot properties supplement a UEFI boot, which has no Android bootconfig.
-echo 'androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.verifiedbootstate=green androidboot.vbmeta.device_state=locked androidboot.flash.locked=1 androidboot.slot_suffix=_a androidboot.serialno=SQ2TEST androidboot.force_normal_boot=1' > /run/android-cmdline
+# Preserve the SPX UEFI trust state used when existing user keys were enrolled.
+echo 'androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.verifiedbootstate=orange androidboot.vbmeta.device_state=unlocked androidboot.slot_suffix=_a androidboot.serialno=SQ2TEST androidboot.force_normal_boot=1' > /run/android-cmdline
 cat /proc/cmdline >> /run/android-cmdline
 mount --bind /run/android-cmdline /proc/cmdline
 if [ -e /proc/bootconfig ]; then

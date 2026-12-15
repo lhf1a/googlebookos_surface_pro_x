@@ -856,14 +856,12 @@ def install_display_compat(records, bodies):
 
 _EVENT_WAIT_CACHE = {}
 _SUSFS_CTL_CACHE = {}
-BOOT_CMDLINE_OLD = (
-    b'androidboot.selinux=permissive '
-    b'androidboot.verifiedbootstate=orange '
-    b'androidboot.vbmeta.device_state=unlocked'
-)
-BOOT_CMDLINE_NEW = (
-    b'androidboot.verifiedbootstate=green '
-    b'androidboot.vbmeta.device_state=locked '
+# SPX has a UEFI handoff, not a bootloader-provided Android AVB chain.
+# Preserve the original SPX boot identity for existing KeyMint-bound keys.
+SPX_UEFI_STATE = b'androidboot.verifiedbootstate=orange androidboot.vbmeta.device_state=unlocked'
+SPX_LEGACY_STATE = b'androidboot.selinux=permissive ' + SPX_UEFI_STATE
+SPX_INCOMPATIBLE_STATE = (
+    b'androidboot.verifiedbootstate=green androidboot.vbmeta.device_state=locked '
     b'androidboot.flash.locked=1'
 )
 PROC_RBIND_LINE = b'for name in dev proc sys; do mount --rbind /$name /newroot/$name || fail "$name-bind"; done\n'
@@ -949,17 +947,32 @@ def build_susfs_ctl(output=None):
 
 
 def apply_boot_hardening(bodies):
-    """Align initramfs /run/android-cmdline and /newroot/proc hidepid with Android standards."""
+    """Keep the SPX UEFI state stable; never edit the real kernel command line."""
     init = bodies.get('init', b'')
     changed = False
     cmdline_hardened = False
     proc_hidepid = False
-    if BOOT_CMDLINE_OLD in init:
-        init = init.replace(BOOT_CMDLINE_OLD, BOOT_CMDLINE_NEW, 1)
+    # Restrict normalization to the generated supplement. Keep SELinux's
+    # enforcing default, and leave bootloader arguments and other lines alone.
+    lines = init.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if not (line.startswith(b"echo 'androidboot.hardware=android-desktop ")
+                and line.rstrip().endswith(b"' > /run/android-cmdline")):
+            continue
+        require(not cmdline_hardened, 'Duplicate SPX Android cmdline generator')
+        fixed = line.replace(SPX_LEGACY_STATE, SPX_UEFI_STATE, 1)
+        fixed = fixed.replace(SPX_INCOMPATIBLE_STATE, SPX_UEFI_STATE, 1)
+        require(SPX_UEFI_STATE + b' ' in fixed and
+                fixed.count(b'androidboot.verifiedbootstate=') == 1 and
+                fixed.count(b'androidboot.vbmeta.device_state=') == 1 and
+                b'androidboot.flash.locked=' not in fixed and
+                b'androidboot.selinux=permissive' not in fixed,
+                'Unexpected SPX UEFI security state: refusing incompatible OTA')
         cmdline_hardened = True
-        changed = True
-    elif BOOT_CMDLINE_NEW in init:
-        cmdline_hardened = True
+        lines[i] = fixed
+        changed = fixed != line
+    if changed:
+        init = b''.join(lines)
     if PROC_RBIND_LINE in init:
         if PROC_HIDEPID_LINE not in init:
             init = init.replace(PROC_RBIND_LINE, PROC_RBIND_LINE + PROC_HIDEPID_LINE, 1)
