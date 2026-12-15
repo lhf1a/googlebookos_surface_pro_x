@@ -12,6 +12,7 @@
 #include <time.h>
 #include <atomic>
 #include <climits>
+#include <charconv>
 #include <condition_variable>
 #include <functional>
 #include <queue>
@@ -61,7 +62,6 @@ public:
     pid_t bearer=-1;int output=-1;std::string address,apn;
     data::SetupDataCallResult call;
     std::function<void()> dataChanged;
-    std::function<void()> slotsChangedCb;
     bool dataAllowed=true;
     std::atomic<bool> networkDirty{true};
     explicit Core():ports(sq2::discover()),uim(ports.at(11)),nas(ports.at(3)),dms(ports.at(2)) {}
@@ -110,23 +110,6 @@ public:
         cfg::SimPortInfo p;p.iccId=c.iccid;p.logicalSlotId=0;p.portActive=true;
         slot.portInfo={p};
         return {slot};
-    }
-    void switchPhysicalSlot(int32_t physicalSlotId) {
-        auto ps=physicalSlots();
-        if(physicalSlotId<0 || size_t(physicalSlotId)>=ps.size())
-            throw std::runtime_error("invalid physical slot");
-        if(ps[physicalSlotId].slotStatus==1) return;
-        stop();
-        auto r=uim.call(0x46, sq2::switchSlotRequest(1, uint32_t(physicalSlotId+1)));
-        if(r.error) throw std::runtime_error("UIM switch slot failed");
-        for(int i=0;i<15;++i) {
-            usleep(200000);
-            try {
-                auto now=physicalSlots();
-                if(size_t(physicalSlotId)<now.size() && now[physicalSlotId].slotStatus==1) break;
-            } catch(const std::exception&) {}
-        }
-        networkDirty=true;
     }
     sim::CardStatus card() {
         auto reply=uim.call(0x2f);if(reply.error)throw std::runtime_error("UIM card status");
@@ -226,16 +209,42 @@ public:
     }
     std::vector<data::SetupDataCallResult> calls() { std::lock_guard<std::mutex> l(bearerMutex);return call.active==2?std::vector<data::SetupDataCallResult>{call}:std::vector<data::SetupDataCallResult>{}; }
     static bool ipv4(const std::string& s) { in_addr a;return inet_pton(AF_INET,s.c_str(),&a)==1 && a.s_addr!=0; }
+    // The changes queue serializes every bearer mutation. Binder readers only
+    // need the published call snapshot, not the pipe, modem or child lifetime.
     void stop() {
-        std::lock_guard<std::mutex> l(bearerMutex);
+        {
+            std::lock_guard<std::mutex> l(bearerMutex);
+            call={};
+        }
         if(bearer>0) {
-            kill(bearer,SIGTERM);auto end=sq2::millis()+35000;int status=0;
-            while(waitpid(bearer,&status,WNOHANG)==0 && sq2::millis()<end)usleep(100000);
-            if(waitpid(bearer,&status,WNOHANG)==0){kill(bearer,SIGKILL);waitpid(bearer,&status,0);}bearer=-1;
+            kill(bearer,SIGTERM);
+            const auto end=sq2::millis()+35000;
+            for(;;) {
+                auto rv=waitpid(bearer,nullptr,WNOHANG);
+                if(rv==bearer || (rv<0 && errno!=EINTR)) break;
+                if(sq2::millis()>=end) {
+                    kill(bearer,SIGKILL);
+                    while(waitpid(bearer,nullptr,0)<0 && errno==EINTR) {}
+                    break;
+                }
+                usleep(100000);
+            }
+            bearer=-1;
         }
         if(output>=0){close(output);output=-1;}
         if(!address.empty())command({"/system/bin/ip","addr","del",address+"/32","dev","rmnet_data0"});
-        address.clear();apn.clear();call={};
+        address.clear();apn.clear();
+    }
+    static int linkMtu(int apnMtu,const std::string& reported) {
+        // Honor smaller IPv4 link limits. Never raise the SPX QMAP ceiling.
+        int mtu=1496;
+        if(apnMtu>=576) mtu=std::min(mtu,apnMtu);
+        int wds=0;
+        const char* end=reported.data()+reported.size();
+        const auto parsed=std::from_chars(reported.data(),end,wds);
+        if(parsed.ec==std::errc{} && parsed.ptr==end && wds>=576)
+            mtu=std::min(mtu,wds);
+        return mtu;
     }
     data::SetupDataCallResult start(const data::DataProfileInfo& profile,bool roamingAllowed) {
         auto serving=sq2::serving(nas.call(0x24));
@@ -246,10 +255,12 @@ public:
         if(profile.authType!=data::ApnAuthType::NO_PAP_NO_CHAP || !profile.user.empty() || !profile.password.empty())throw std::runtime_error("APN authentication unsupported");
         if(profile.protocol!=data::PdpProtocolType::IP && profile.protocol!=data::PdpProtocolType::IPV4V6)throw std::runtime_error("IPv4 required");
         if(access("/dev/sq2-lte/radio-data-ready",F_OK))throw std::runtime_error("IPA preparation pending");
+        // Do not return a cached success for a helper that exited between polls.
+        checkBearer();
         {std::lock_guard<std::mutex> l(bearerMutex);if(call.active==2){if(apn==profile.apn)return call;throw std::runtime_error("one bearer already active");}}
-        stop();std::lock_guard<std::mutex> l(bearerMutex);
-        int fds[2];if(pipe2(fds,O_CLOEXEC))throw std::runtime_error("bearer pipe");
+        stop();
         std::string dpm=std::to_string(ports.at(47)),wda=std::to_string(ports.at(26)),wds=std::to_string(ports.at(1));
+        int fds[2];if(pipe2(fds,O_CLOEXEC))throw std::runtime_error("bearer pipe");
         bearer=fork();
         if(!bearer) {
             dup2(fds[1],1);dup2(fds[1],2);close(fds[0]);close(fds[1]);
@@ -257,9 +268,23 @@ public:
         }
         close(fds[1]);output=fds[0];if(bearer<0)throw std::runtime_error("bearer fork");
         std::map<std::string,std::string> values;std::string pending;auto end=sq2::millis()+60000;bool ready=false;
-        while(sq2::millis()<end && !ready) {
-            pollfd fd{output,POLLIN,0};if(poll(&fd,1,1000)<0){if(errno==EINTR)continue;break;}if(!(fd.revents&POLLIN))continue;
-            char buffer[1024];ssize_t n=read(output,buffer,sizeof(buffer));if(n<=0)break;pending.append(buffer,n);
+        while(!ready) {
+            const auto remaining=end-sq2::millis();
+            if(remaining<=0) break;
+            pollfd fd{output,POLLIN,0};
+            int rc=poll(&fd,1,static_cast<int>(remaining));
+            if(rc<0 && errno==EINTR) continue;
+            if(rc<=0) break;
+            // stdout is owned for the entire WDS session. A closed writer
+            // cannot supply a live bearer even if some output is buffered.
+            if(fd.revents&(POLLERR|POLLNVAL|POLLHUP))
+                throw std::runtime_error("bearer helper exited during setup");
+            if(!(fd.revents&POLLIN)) continue;
+            char buffer[1024];
+            ssize_t n=read(output,buffer,sizeof(buffer));
+            if(n<0 && errno==EINTR) continue;
+            if(n<=0) break;
+            pending.append(buffer,n);
             if(pending.size()>16384)throw std::runtime_error("bearer output bounds");
             size_t newline;
             while((newline=pending.find('\n'))!=std::string::npos) {
@@ -268,17 +293,26 @@ public:
                 if(line=="BEARER_READY=1")ready=true;
             }
         }
-        if(!ready || !ipv4(values["IP_ADDRESS"]) || !ipv4(values["DNS1"]) || !ipv4(values["DNS2"]))throw std::runtime_error("bearer did not provide IPv4/DNS");
+        if(!ready || !ipv4(values["IP_ADDRESS"]))
+            throw std::runtime_error("bearer did not provide IPv4");
+        std::vector<std::string> dns;
+        for(const char* key:{"DNS1","DNS2"}) {
+            const auto& ip=values[key];
+            if(ipv4(ip) && (dns.empty() || dns.front()!=ip)) dns.push_back(ip);
+        }
+        if(dns.empty()) throw std::runtime_error("bearer did not provide usable IPv4 DNS");
         // A crashed HAL's helper closes its bearer via PDEATHSIG; remove the
         // address it could not remove. The boot stage enforces one owner.
         if(command({"/system/bin/ip","addr","flush","dev","rmnet_data0","scope","global"}))throw std::runtime_error("RMNET stale address cleanup");
         address=values["IP_ADDRESS"];apn=profile.apn;
         if(command({"/system/bin/ip","addr","add",address+"/32","dev","rmnet_data0"}))throw std::runtime_error("RMNET address");
-        call={};call.cid=1;call.active=2;call.type=data::PdpProtocolType::IP;call.ifname="rmnet_data0";call.mtuV4=1496;
+        std::lock_guard<std::mutex> l(bearerMutex);
+        call={};call.cid=1;call.active=2;call.type=data::PdpProtocolType::IP;call.ifname="rmnet_data0";
+        call.mtuV4=linkMtu(profile.mtuV4,values["MTU"]);
         // AIDL uses 0 for an LTE call with no 5G PDU session ID.
         call.pduSessionId=0;call.suggestedRetryTime=-1;
         data::LinkAddress a;a.address=address+"/32";a.deprecationTime=a.expirationTime=INT64_MAX;call.addresses={a};
-        call.dnses={values["DNS1"],values["DNS2"]};call.gateways={"0.0.0.0"};return call;
+        call.dnses=std::move(dns);call.gateways={"0.0.0.0"};return call;
     }
     void checkBearer() {
         bool ended=false;
@@ -296,18 +330,11 @@ public:
     Status setPreferredDataModem(int32_t s,int8_t id) override { if(auto r=R())r->setPreferredDataModemResponse(info(s,id==0?RadioError::NONE:RadioError::INVALID_ARGUMENTS));return ok(); }
     Status setNumOfLiveModems(int32_t s,int8_t n) override { if(auto r=R())r->setNumOfLiveModemsResponse(info(s,n==1?RadioError::NONE:RadioError::REQUEST_NOT_SUPPORTED));return ok(); }
     Status setSimSlotsMapping(int32_t s,const std::vector<cfg::SlotPortMapping>& m) override {
-        auto response=R();
-        if(m.size()!=1 || m[0].portId!=0 || m[0].physicalSlotId<0) {
-            if(response)response->setSimSlotsMappingResponse(info(s,RadioError::INVALID_ARGUMENTS));
-            return ok();
-        }
-        int32_t target=m[0].physicalSlotId;
-        core->changes.post([response,s,target]{
-            RadioError e=RadioError::NONE;
-            query<int>([&]{core->switchPhysicalSlot(target);return 0;},e);
-            if(response)response->setSimSlotsMappingResponse(info(s,e));
-            if(e==RadioError::NONE && core->slotsChangedCb) core->slotsChangedCb();
-        });
+        // Framework slot 0 represents whichever SIM is currently selected.
+        // Mapping it to port 0 must not tear down data or select QMI input 1.
+        const bool valid=m.size()==1 && m[0].physicalSlotId==0 && m[0].portId==0;
+        if(auto r=R()) r->setSimSlotsMappingResponse(info(s,
+                valid ? RadioError::NONE : RadioError::INVALID_ARGUMENTS));
         return ok();
     }
     Status getSimSlotsStatus(int32_t s) override {
@@ -493,11 +520,6 @@ int main(int argc,char**argv) {
         auto network=service<RadioNetwork>("slot1");auto modem=service<RadioModem>("slot1");
         auto data=service<RadioData>("slot1");auto voice=service<RadioVoice>("slot1");auto messaging=service<RadioMessagingBase>("slot1");
         core->dataChanged=[data]{data->changed();};
-        core->slotsChangedCb=[config,sim]{
-            try { config->slotsChanged(core->simSlotsStatus()); } catch(const std::exception&) {}
-            sim->changed();
-            gRefreshRequested=true;
-        };
         std::thread([config,network,sim,modem]{
             net::RegStateResult oldReg;net::SignalStrength oldSignal;sim::CardStatus oldCard;
             std::vector<cfg::SimSlotStatus> oldSlots;mdm::RadioState oldState=mdm::RadioState::UNAVAILABLE;

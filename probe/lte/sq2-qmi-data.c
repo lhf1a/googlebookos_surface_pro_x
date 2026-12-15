@@ -2,6 +2,9 @@
  * Keep each QMI client socket for its entire session; stop only our own handle.
  * APN is supplied by the unit's private configuration, never written to NV.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <sys/socket.h>
 #include <linux/qrtr.h>
 #include <poll.h>
@@ -36,7 +39,14 @@ static int exchange(int fd,unsigned msg,const unsigned char*tlv,unsigned len,uns
  static unsigned txn;txn=(txn%65535)+1;unsigned char q[512]={0};if(len>sizeof(q)-7)return -1;
  p16(q+1,txn);p16(q+3,msg);p16(q+5,len);if(len)memcpy(q+7,tlv,len);
  if(send(fd,q,len+7,0)!=(ssize_t)(len+7))return -1;
- long end=now_ms()+15000;while(now_ms()<end){struct pollfd f={fd,POLLIN,0};int v=poll(&f,1,end-now_ms());if(v<0&&errno==EINTR)continue;if(v<=0)return -1;
+ long end=now_ms()+15000;
+ for(;;) {
+  long remaining=end-now_ms();
+  if(remaining<=0)return -1;
+  struct pollfd f={fd,POLLIN,0};
+  int v=poll(&f,1,(int)remaining);
+  if(v<0&&errno==EINTR)continue;
+  if(v<=0 || !(f.revents&POLLIN))return -1;
  int n=recv(fd,b,16384,MSG_TRUNC);if(n<7||n>16384)return -1;if(b[0]!=2||g16(b+1)!=txn||g16(b+3)!=msg)continue;return decode(b,n,txn,msg,r);}
  return -1;
 }
@@ -53,17 +63,23 @@ static void ipout(const char*name,unsigned v){printf("%s=%u.%u.%u.%u\n",name,v>>
 static void format(const struct reply*r){for(unsigned t=0x10;t<=0x16;t++)if(r->v[t]&&(r->z[t]==1||r->z[t]==4))printf("WDA type=%02x value=%u\n",t,r->z[t]==1?*r->v[t]:g32(r->v[t]));}
 static int valid_apn(const char *s){size_t n=strlen(s);if(!n||n>100)return 0;for(size_t i=0;i<n;i++)if(!((s[i]>='a'&&s[i]<='z')||(s[i]>='A'&&s[i]<='Z')||(s[i]>='0'&&s[i]<='9')||s[i]=='.'||s[i]=='-'))return 0;return 1;}
 /* Packet-service indications have no result TLV. Reject truncation/duplicates. */
-static int packet_status(const unsigned char*b,int n){
+enum { WDS_DISCONNECTED=1, WDS_CONNECTED=2, WDS_SUSPENDED=3, WDS_AUTHENTICATING=4 };
+static int packet_status(const unsigned char*b,int n,int*reconfigure){
+ *reconfigure=0;
  if(n<7||b[0]!=4||g16(b+3)!=0x22||g16(b+5)!=(unsigned)n-7)return -1;
  int status=-1;unsigned char seen[256]={0};
  for(int p=7;p<n;){if(n-p<3)return -1;unsigned t=b[p],z=g16(b+p+1);p+=3;if(z>(unsigned)(n-p)||seen[t]++)return -1;
-  if(t==1){if(z!=2)return -1;status=b[p];}p+=z;}
+  if(t==1){if(z!=2)return -1;status=b[p];*reconfigure=b[p+1]!=0;}p+=z;}
  return status;
 }
 int main(int argc,char**argv){
  if(argc==2&&!strcmp(argv[1],"selftest")){unsigned char b[400];if(integer(b,0,0x19,4,1)!=4||memcmp(b,"\x19\x01\x00\x04",4))return 1;
   unsigned char ind[]={4,0,0,0x22,0,5,0,1,2,0,1,0};
-  if(packet_status(ind,sizeof(ind))!=1||packet_status(ind,sizeof(ind)-1)!=-1||!valid_apn("apn.example")||valid_apn("a;cmd")||valid_apn(""))return 1;
+  int reconfigure;
+  if(packet_status(ind,sizeof(ind),&reconfigure)!=WDS_DISCONNECTED || reconfigure)return 1;
+  ind[10]=WDS_CONNECTED;ind[11]=1;
+  if(packet_status(ind,sizeof(ind),&reconfigure)!=WDS_CONNECTED || !reconfigure)return 1;
+  if(packet_status(ind,sizeof(ind)-1,&reconfigure)!=-1||!valid_apn("apn.example")||valid_apn("a;cmd")||valid_apn(""))return 1;
   return selftest();}
  if(argc!=5||!valid_apn(argv[4]))return 2;
  setvbuf(stdout,NULL,_IOLBF,0);signal(SIGINT,on_signal);signal(SIGTERM,on_signal);signal(SIGHUP,on_signal);
@@ -93,7 +109,44 @@ int main(int argc,char**argv){
  if(r.z[0x29]==4)printf("MTU=%u\n",g32(r.v[0x29]));
  if(r.z[0x1e]!=4||!g32(r.v[0x1e]))goto done;
  puts("BEARER_READY=1");ret=0;
- while(!stopped){struct pollfd f={wds,POLLIN,0};int ready=poll(&f,1,1000);if(ready<0&&errno==EINTR)continue;if(ready<0||(f.revents&(POLLERR|POLLHUP|POLLNVAL))){ret=1;break;}if(ready){int z=recv(wds,b,sizeof(b),MSG_TRUNC);if(z<7||z>(int)sizeof(b)){ret=1;break;}if(b[0]==4&&g16(b+3)==0x22){int status=packet_status(b,z);if(status!=2){printf("BEARER_DISCONNECTED=%d\n",status);ret=1;break;}}}}
+ /* Sleep until a modem event or a termination signal. Blocking the stop
+  * signals before checking stopped and restoring the mask in ppoll avoids a
+  * shutdown race without a periodic one-second wakeup. */
+ sigset_t term,original;
+ sigemptyset(&term);
+ sigaddset(&term,SIGTERM);sigaddset(&term,SIGINT);sigaddset(&term,SIGHUP);
+ if(sigprocmask(SIG_BLOCK,&term,&original)){ret=1;goto done;}
+ long transient_deadline=0;
+ while(!stopped){
+  struct pollfd f={wds,POLLIN,0};
+  struct timespec timeout,*wait=NULL;
+  if(transient_deadline){
+   long left=transient_deadline-now_ms();
+   if(left<=0){puts("BEARER_TRANSITION_TIMEOUT");ret=1;break;}
+   timeout=(struct timespec){left/1000,(left%1000)*1000000L};
+   wait=&timeout;
+  }
+  int ready=ppoll(&f,1,wait,&original);
+  if(ready<0 && errno==EINTR)continue;
+  if(ready==0){puts("BEARER_TRANSITION_TIMEOUT");ret=1;break;}
+  if(ready<0 || (f.revents&(POLLERR|POLLHUP|POLLNVAL))){ret=1;break;}
+  int z=recv(wds,b,sizeof(b),MSG_TRUNC|MSG_DONTWAIT);
+  if(z<0 && (errno==EAGAIN || errno==EINTR))continue;
+  if(z<7 || z>(int)sizeof(b)){ret=1;break;}
+  if(b[0]!=4 || g16(b+3)!=0x22)continue;
+  int reconfigure;
+  int status=packet_status(b,z,&reconfigure);
+  if(reconfigure){puts("BEARER_RECONFIGURE_REQUIRED");ret=1;break;}
+  if(status==WDS_CONNECTED){transient_deadline=0;continue;}
+  if(status==WDS_SUSPENDED || status==WDS_AUTHENTICATING){
+   /* A brief mobility transition is not a disconnect. Bound the grace
+    * period so a missing resume cannot keep a stale address forever. */
+   if(!transient_deadline)transient_deadline=now_ms()+30000;
+   continue;
+  }
+  printf("BEARER_DISCONNECTED=%d\n",status);ret=1;break;
+ }
+ if(sigprocmask(SIG_SETMASK,&original,NULL))ret=1;
  done:
  if(handle){n=integer(q,0,1,handle,4);puts("STEP=WDS_STOP_OWN_HANDLE");if(exchange(wds,0x21,q,n,b,&r))ret=1;}
  if(opened){puts("STEP=DPM_CLOSE_OWN_SESSION");if(exchange(dpm,0x21,NULL,0,b,&r))ret=1;}

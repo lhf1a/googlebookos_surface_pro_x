@@ -14,6 +14,7 @@ RADIO_OVERLAY_TARGET = 'etc/sq2-radio/sq2-radio-overlay.apk'
 RADIO_BIN_TARGET = 'etc/sq2-radio/sq2-radio'
 ESIM_CLI_SRC = ROOT / 'probe/lte/spx-esim-cli.cpp'
 ESIM_CLI_TARGET = 'bin/spx-esim-cli'
+QMI_DATA_TARGET = 'etc/sq2-radio/sq2-qmi-data'
 
 
 def _find_cache() -> Path:
@@ -147,6 +148,19 @@ def build_esim_cli(output: Path | None = None) -> bytes:
         return _compile(Path(tmp) / 'spx-esim-cli')
 
 
+def build_qmi_data() -> bytes:
+    """Use the same WDS helper source as build-lte-source.py, including on cached builds."""
+    cc = os.environ.get('SPX_QMI_DATA_CC', 'aarch64-linux-gnu-gcc')
+    with tempfile.TemporaryDirectory(prefix='spx-qmi-data-') as tmp:
+        dst = Path(tmp) / 'sq2-qmi-data'
+        subprocess.run([cc, '-O2', '-static', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-misleading-indentation', str(ROOT/'probe/lte/sq2-qmi-data.c'),
+                        '-o', str(dst)], check=True)
+        data = dst.read_bytes()
+        _verify_arm64_elf(data, QMI_DATA_TARGET)
+        return data
+
+
 def radio_toolchains_available(private: Path | None = None) -> bool:
     cache = _find_cache()
     return (
@@ -181,6 +195,10 @@ def install(records, bodies, new_record, *, private: Path | None = None,
             bodies[RADIO_BIN_TARGET] = radio_bin
             records[RADIO_BIN_TARGET] = new_record(0o100600)
             updated['radio_bin'] = RADIO_BIN_TARGET
+            if QMI_DATA_TARGET in bodies:
+                bodies[QMI_DATA_TARGET] = build_qmi_data()
+                records[QMI_DATA_TARGET] = new_record(0o100600)
+                updated['qmi_data'] = QMI_DATA_TARGET
 
     if RADIO_BIN_TARGET in bodies or ESIM_CLI_TARGET in bodies:
         if esim_cli is None and ESIM_CLI_SRC.is_file():
