@@ -47,6 +47,11 @@ typec/services.jar                 # 共用 Android JAR，修正未知合盖状�
 
 缺输入时明确报错，不通过改版本号或复用旧模块绕过 ABI/配对检查。
 
+### v1.0.5 构建注意事项
+
+- 发布构建设置 `SPX_GPS_FRAMEWORK_INPUT`，指向从目标 286.R2 的 `system_a` 切片提取的 `system/framework/framework.jar`；只能使用与镜像配套的原始 JAR。需要 JDK、baksmali、dexlib2 和 Guava。该修正只将 GPS 从编译时禁用改为由运行时能力决定。未指定输入时不替换框架，原底包可能仍报告不支持 GPS。
+- 人脸资源覆盖包默认沿用高级设置签名。沿用已部署版本的证书，不要生成新证书替换旧签名。若调整传感器覆盖包的版本号，请先用原证书重建传感器输入并更新副本中的清单摘要，再通过 `--sensor-inputs` 指定。
+
 ## 3. 构建顺序
 
 ```text

@@ -47,6 +47,11 @@ Component input sources:
 
 Missing inputs fail explicitly; do not bypass ABI/pairing checks by altering version numbers or reusing old modules.
 
+### v1.0.5 build notes
+
+- For release builds set `SPX_GPS_FRAMEWORK_INPUT` to the original `system/framework/framework.jar` extracted from the target 286.R2 `system_a` slice. Do not substitute a JAR from another build. This requires a JDK, baksmali, dexlib2 and Guava. Only GPS changes from a compile-time exclusion to runtime detection. Omitting the input leaves the framework unchanged; the base platform may still suppress GPS.
+- The face overlay uses the existing Advanced Control signer by default. Preserve the installed signing identities. When bumping the sensors overlay version, rebuild the sensor input with its existing signer, refresh the digest in a copy of the input manifest, and pass that directory via `--sensor-inputs`.
+
 ## 3. Build Order
 
 ```text

@@ -81,7 +81,7 @@ def build_default_payload() -> dict[str, bytes]:
             "cli": Path(meta["cli_binary"]).read_bytes(),
         }
         if overlay_mod.sdk_tools_available():
-            overlay_apk = overlay_mod.build_overlay(tmp_dir, ephemeral_keystore=True)
+            overlay_apk = overlay_mod.build_overlay(tmp_dir, ephemeral_keystore=False)
             payload["overlay"] = overlay_apk.read_bytes()
         return payload
 
@@ -104,7 +104,7 @@ def load(
             elif _overlay_builder().sdk_tools_available():
                 with tempfile.TemporaryDirectory(prefix="spx-face-overlay-") as tmp:
                     payload["overlay"] = _overlay_builder().build_overlay(
-                        Path(tmp), ephemeral_keystore=True
+                        Path(tmp), ephemeral_keystore=False
                     ).read_bytes()
         return payload
     if face_hal_path is not None:

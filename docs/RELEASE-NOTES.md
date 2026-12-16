@@ -4,6 +4,15 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.0.5 (2026-12-16)
+
+- GNSS now waits for peripheral initialization before native eSIM staging. GPS availability follows hardware declarations rather than a fixed override. On devices where the two color cameras share a CCI controller, shorten that controller's idle delay to prevent front-camera reset timeouts after rear-camera use.
+- Native Android eSIM management on compatible LTE units. The physical SIM and eSIM share one logical slot; only one can be active. Preserve the original boot identity to keep existing lock-screen credentials usable across data-preserving upgrades.
+- Increment version codes for eight apps and overlays. The face overlay uses the existing Advanced Control signing identity. Back up before installing and choose one compatible OTA. Direct disk imaging is not a data-preserving upgrade.
+- The changes were exercised in stages on one SPX. This is not validation across all models, satellite fixes, carrier activation or long-term power consumption.
+
+---
+
 ## v1.0.3-pre2 (2026-12-12) *(Pre-release — Recommended ONLY for non-LTE / Wi-Fi-only Surface Pro X)*
 
 > **Audience**: This pre-release is intended **only for non-LTE (Wi-Fi-only, Model 2010 / `Surface_Pro_X_2010`) Surface Pro X devices**. **LTE devices already running `v1.0.2` cleanly do not need to update.**

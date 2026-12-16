@@ -46,10 +46,14 @@ def build_overlay(
         if ephemeral_keystore:
             key = tmp_dir / "ephemeral.keystore"
         else:
-            key = (keystore or ROOT / "private/spx-face/overlay.keystore").resolve()
-            key.parent.mkdir(parents=True, exist_ok=True)
+            key = (keystore or Path(os.environ.get(
+                "SPX_ADVANCED_CONTROL_KEYSTORE",
+                ROOT / "private/advanced-control/signing.keystore",
+            ))).resolve()
+            if not key.is_file():
+                raise FileNotFoundError("Existing Advanced Control signing key is required")
 
-        if not key.exists():
+        if ephemeral_keystore:
             subprocess.run(
                 [
                     "keytool",
