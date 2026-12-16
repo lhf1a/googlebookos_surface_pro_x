@@ -1,5 +1,8 @@
 """Default Surface Pro X GNSS AIDL V4 HAL integration into initramfs."""
 import hashlib
+import os
+import subprocess
+import sys
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -68,6 +71,18 @@ def load(gnss_hal_path: Path | None = None, compiled_hal: bytes | None = None) -
     return None
 
 
+def gps_framework_payload(source_jar):
+    """Use the matching platform framework, never an APK or a different ROM."""
+    source_jar = Path(source_jar)
+    if not source_jar.is_file():
+        raise FileNotFoundError(source_jar)
+    with tempfile.TemporaryDirectory(prefix="spx-gnss-framework-") as d:
+        output = Path(d) / "framework.jar"
+        subprocess.run([sys.executable, str(ROOT / "scripts/patch-spx-gps-feature.py"),
+                        str(source_jar), str(output)], check=True)
+        return output.read_bytes()
+
+
 def install(records, bodies, hal_bytes: bytes, new_record) -> dict:
     _verify_arm64_elf(hal_bytes, HAL_TARGET)
     init = bodies["init"]
@@ -86,7 +101,14 @@ def install(records, bodies, hal_bytes: bytes, new_record) -> dict:
         bodies[target] = (GNSS_DIR / src_name).read_bytes().replace(b"\r\n", b"\n")
         records[target] = new_record(mode)
 
+    # Optional paired Android build input. Unset means no framework override.
+    donor = os.environ.get("SPX_GPS_FRAMEWORK_INPUT")
+    if donor:
+        name = "etc/spx-gnss/framework.jar"
+        bodies[name] = gps_framework_payload(donor)
+        records[name] = new_record(0o100644)
     return {
+        "dynamic_gps_feature": bool(donor),
         "enabled": True,
         "aidl_version": 4,
         "hal_sha256": _sha256(hal_bytes),

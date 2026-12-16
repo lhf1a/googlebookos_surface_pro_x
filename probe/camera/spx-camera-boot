@@ -13,3 +13,42 @@ for m in qcom_spmi-regulator camcc-sc8180x i2c-qcom-cci v4l2-async v4l2-fwnode v
     name=$(echo "$m" | tr '-' '_')
     [ -d "/sys/module/$name" ] || insmod "/etc/spx-camera/modules/$m.ko"
 done
+
+# SPX: switching directly from OV13858 to OV5693 can time out the
+# first soft reset if their shared CCI remains active after rear stream-off.
+# Release the bus promptly when idle. Never force a power state, change
+# sensor delays, or tune a controller without both bound color sensors.
+camera_controller() {
+    match=
+    for device in /sys/bus/i2c/drivers/"$1"/*-*; do
+        [ -r "$device/name" ] || continue
+        [ "$(cat "$device/name")" = "$1" ] || continue
+        resolved=$(readlink -f "$device") || return 1
+        [ -z "$match" ] || return 1
+        match=$resolved
+    done
+    [ -n "$match" ] || return 1
+    for controller in /sys/bus/platform/drivers/i2c-qcom-cci/*; do
+        [ -e "$controller/power/autosuspend_delay_ms" ] || continue
+        parent=$(readlink -f "$controller") || continue
+        case "$match" in
+            "$parent"/*) echo "$parent"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+tune_shared_cci() {
+    front=$(camera_controller ov5693) || return 0
+    rear=$(camera_controller ov13858) || return 0
+    [ "$front" = "$rear" ] || return 0
+    [ "$(cat "$front/power/control")" = auto ] || return 0
+    delay_file="$front/power/autosuspend_delay_ms"
+    current=$(cat "$delay_file") || return 1
+    case "$current" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$current" -gt 5 ] || return 0
+    printf '%s\n' 5 > "$delay_file" || return 1
+    [ "$(cat "$delay_file")" = 5 ] || return 1
+    echo SPX_CAMERA_SHARED_CCI_IDLE_5MS
+}
+tune_shared_cci || echo SPX_CAMERA_SHARED_CCI_TUNE_FAILED >&2

@@ -68,6 +68,41 @@ class FullImageGnssTests(unittest.TestCase):
         gnss.install(records, bodies, fake_hal, image.new_record)
         self.assertEqual(bodies, before)
 
+    def test_gnss_after_peripheral_wait_before_lpa_or_handoff(self):
+        from disk_image import order_modem_stages
+        from full_image_euicc import HOOK as lpa
+        done = b'spx-peripheral-wifi-done'
+        face = b'spx-face-stage > /logs/face-stage.txt 2>&1\n'
+        native = b'exec native-handoff /newroot\n'
+        for include_gnss in (True, False):
+            for include_lpa in (True, False):
+                with self.subTest(gnss=include_gnss, lpa=include_lpa):
+                    body = gnss.STAGE + face
+                    if include_gnss:
+                        body += gnss.STAGE_HOOK
+                    body += b'radio-stage\n'
+                    if include_lpa:
+                        body += lpa
+                    body += native
+                    out = order_modem_stages(body)
+                    self.assertEqual(order_modem_stages(out), out)
+                    self.assertEqual(out.count(gnss.STAGE_HOOK), int(include_gnss))
+                    self.assertEqual(out.count(lpa), int(include_lpa))
+                    self.assertEqual(out.count(b'_wifi_wait=0'), 1)
+                    self.assertEqual(out.count(b'sleep 1'), 1)
+                    self.assertLess(out.index(face), out.index(done))
+                    anchor = lpa if include_lpa else native
+                    self.assertLess(out.rindex(done), out.index(anchor))
+                    if include_gnss:
+                        self.assertLess(out.rindex(done), out.index(gnss.STAGE_HOOK))
+                        self.assertIn(gnss.STAGE_HOOK + anchor, out)
+                    subprocess.run(['sh', '-n'], input=out, check=True)
+
+    def test_ambiguous_gnss_stage_fails_closed(self):
+        from disk_image import order_modem_stages
+        with self.assertRaisesRegex(ValueError, 'Ambiguous GNSS'):
+            order_modem_stages(gnss.STAGE_HOOK * 2 + b'exec native-handoff /newroot\n')
+
     def test_rejects_non_arm64_hal_binary(self):
         with tempfile.TemporaryDirectory() as td:
             bad = Path(td) / "bad-hal"

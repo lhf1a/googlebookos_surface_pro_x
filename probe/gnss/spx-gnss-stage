@@ -60,4 +60,27 @@ CONF
     mount --bind "$staged_gps" "$gps_debug"
 fi
 
+# The donor's read-only feature table forces GPS off even when the
+# vendor declaration is valid. Use the paired framework only after staging
+# GNSS, so the ordinary SystemConfig feature and exclusion rules still apply.
+stage_gps_feature() {
+    [ -f "$source/framework.jar" ] || return 0
+    target=/newroot/system/framework/framework.jar
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    # An explicitly armed trial is consumed before binding. If boot fails
+    # before the operator confirms it, the next boot uses the stock framework.
+    flag=/media/esp/SPX-GPS-FEATURE
+    if [ -e "$flag.pending" ]; then
+        echo SPX_GPS_FEATURE_FALLBACK
+        return 0
+    fi
+    if [ -e "$flag.armed" ]; then
+        [ -f "$flag.armed" ] && [ ! -L "$flag.armed" ] || return 1
+        mv "$flag.armed" "$flag.pending" || return 1
+        sync || return 1
+    fi
+    mount --bind "$source/framework.jar" "$target" || return 1
+    echo SPX_GPS_FEATURE_DYNAMIC
+}
+stage_gps_feature || echo SPX_GPS_FEATURE_BIND_FAILED
 echo SPX_GNSS_HAL_STAGED

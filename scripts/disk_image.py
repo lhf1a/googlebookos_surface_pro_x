@@ -534,6 +534,42 @@ def typec_early_handoff(init, early_storage, before):
     return init
 
 
+def order_modem_stages(init):
+    # Ensure rmtfs completes libudev initialization and ath10k_snoc exposes
+    # wlan0/phy80211 before native-handoff over-mounts '/' (libudev chase()
+    # aborts with path_is_absolute if started after mount --move /newroot /).
+    # Bounded to 35s and fast-exits immediately if rmtfs/MPSS is absent or
+    # Wi-Fi init is skipped, so a failing modem never blocks desktop boot.
+    handoff_line = b'exec native-handoff /newroot\n'
+    if b'/bin/spx-euicc-stage ' in init:
+        handoff_line = b'/bin/spx-euicc-stage '
+    rmtfs_barrier = (
+        b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-peripheral-wifi-done ]; then\n'
+        b'    _wifi_wait=0\n'
+        b'    while [ ! -e /run/spx-peripheral-wifi-done ] && [ "$_wifi_wait" -lt 35 ]; do\n'
+        b'        sleep 1\n'
+        b'        _wifi_wait=$((_wifi_wait + 1))\n'
+        b'    done\n'
+        b'fi\n'
+        + handoff_line
+    )
+    if handoff_line in init and b'spx-peripheral-wifi-done' not in init:
+        require(init.count(handoff_line) == 1, 'Ambiguous native-handoff line')
+        init = init.replace(handoff_line, rmtfs_barrier, 1)
+
+    # MPSS may still be probing immediately after QTI display setup. Move
+    # only the existing GNSS hook, leaving the face hook and rescue guards
+    # intact. The LPA must see GNSS's merged system features before it mounts
+    # the read-only permissions overlay. Never add another sleep or timeout.
+    if b'spx-gnss-stage >' in init:
+        from full_image_gnss import STAGE_HOOK as gnss_hook
+        require(init.count(gnss_hook) == 1 and init.count(handoff_line) == 1,
+                'Ambiguous GNSS or Android handoff hook')
+        init = init.replace(gnss_hook, b'', 1)
+        init = init.replace(handoff_line, gnss_hook + handoff_line, 1)
+    return init
+
+
 def optimize_boot_init(init):
     # Called only after Type-C early handoff has been rendered.
     duplicate = b'hid_multitouch surface_aggregator surface_aggregator_registry surface_aggregator_hub surface_hid_core surface_hid'
@@ -621,29 +657,7 @@ def optimize_boot_init(init):
     if sync_sensors_block in init:
         init = init.replace(sync_sensors_block, b'', 1)
 
-    # Ensure rmtfs completes libudev initialization and ath10k_snoc exposes
-    # wlan0/phy80211 before native-handoff over-mounts '/' (libudev chase()
-    # aborts with path_is_absolute if started after mount --move /newroot /).
-    # Bounded to 35s and fast-exits immediately if rmtfs/MPSS is absent or
-    # Wi-Fi init is skipped, so a failing modem never blocks desktop boot.
-    handoff_line = b'exec native-handoff /newroot\n'
-    # The UIM probe needs the same asynchronous modem startup as Android.
-    # Keep the existing bounded wait, but run it before staging the native LPA.
-    if b'/bin/spx-euicc-stage ' in init:
-        handoff_line = b'/bin/spx-euicc-stage '
-    rmtfs_barrier = (
-        b'if [ -d /run/spx-peripheral-boot.lock ] && [ ! -e /run/spx-peripheral-wifi-done ]; then\n'
-        b'    _wifi_wait=0\n'
-        b'    while [ ! -e /run/spx-peripheral-wifi-done ] && [ "$_wifi_wait" -lt 35 ]; do\n'
-        b'        sleep 1\n'
-        b'        _wifi_wait=$((_wifi_wait + 1))\n'
-        b'    done\n'
-        b'fi\n'
-        + handoff_line
-    )
-    if handoff_line in init and b'spx-peripheral-wifi-done' not in init:
-        require(init.count(handoff_line) == 1, 'Ambiguous native-handoff line')
-        init = init.replace(handoff_line, rmtfs_barrier, 1)
+    init = order_modem_stages(init)
 
     cache = b'rm -f /lib/modules/"$(uname -r)"/modules.dep.bb\n'
     require(init.count(cache) == 1, 'Unknown module-cache initialization')
