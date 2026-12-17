@@ -24,9 +24,11 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define IO_CHUNK (4 * 1024 * 1024)
+#define DEFAULT_HASH_PROGRESS_MIN_BYTES (32u * 1024u * 1024u)
 
 /* ---------- SHA-256 (FIPS 180-4) ---------- */
 
@@ -227,6 +229,137 @@ static int open_input(const char *path, bool *should_close) {
     return fd;
 }
 
+/* ---------- Live Console Progress (optional via SPX_OTA_CONSOLE) ---------- */
+
+typedef struct {
+    int fd;
+    bool is_chr;
+    const char *label;
+    uint64_t total;
+    uint64_t start_ms;
+    uint64_t last_draw_ms;
+    int last_pct;
+    bool drawn;
+} console_progress;
+
+static uint64_t now_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void console_progress_init(console_progress *p, const char *label, uint64_t total, uint64_t min_bytes) {
+    memset(p, 0, sizeof(*p));
+    p->fd = -1;
+    p->last_pct = -1;
+    p->label = (label && *label) ? label : "Working";
+    p->total = total;
+    if (total == 0) return;
+
+    const char *cpath = getenv("SPX_OTA_CONSOLE");
+    if (!cpath || !*cpath) return;
+
+    const char *min_env = getenv("SPX_OTA_PROGRESS_MIN_BYTES");
+    if (min_env && *min_env) {
+        uint64_t parsed = 0;
+        if (parse_u64(min_env, &parsed) == 0) {
+            min_bytes = parsed;
+        }
+    }
+    if (total < min_bytes) return;
+
+    int fd = open(cpath, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0) return;
+
+    struct stat st;
+    if (fstat(fd, &st) == 0) {
+        p->is_chr = S_ISCHR(st.st_mode);
+    }
+    p->fd = fd;
+    p->start_ms = now_monotonic_ms();
+}
+
+static void console_progress_draw(console_progress *p, uint64_t done, const char *suffix, bool force) {
+    if (p->fd < 0 || p->total == 0) return;
+    uint64_t clamped = done > p->total ? p->total : done;
+    int pct = (int)((clamped * 100u) / p->total);
+    uint64_t now = now_monotonic_ms();
+
+    if (!force && p->drawn) {
+        if (p->is_chr) {
+            uint64_t since = (now >= p->last_draw_ms) ? (now - p->last_draw_ms) : 0;
+            bool hit_end = (pct == 100 && p->last_pct != 100);
+            bool pct_jump = (pct >= p->last_pct + 5 && since >= 150u);
+            if (!hit_end && !pct_jump && since < 500u) return;
+        } else {
+            if ((pct / 25) == (p->last_pct / 25) && pct != 100) return;
+        }
+    }
+
+    char bar[25];
+    int filled = (pct * 24) / 100;
+    if (filled < 0) filled = 0;
+    if (filled > 24) filled = 24;
+    for (int i = 0; i < 24; ++i) {
+        bar[i] = (i < filled) ? '#' : '-';
+    }
+    bar[24] = '\0';
+
+    char size_part[64];
+    if (p->total >= 1048576u) {
+        uint64_t done_mb = clamped / 1048576u;
+        uint64_t total_mb = (p->total + 1048575u) / 1048576u;
+        if (done_mb > total_mb) done_mb = total_mb;
+        snprintf(size_part, sizeof(size_part), "%" PRIu64 "/%" PRIu64 " MiB", done_mb, total_mb);
+    } else {
+        uint64_t done_kb = clamped / 1024u;
+        uint64_t total_kb = (p->total + 1023u) / 1024u;
+        if (done_kb > total_kb) done_kb = total_kb;
+        snprintf(size_part, sizeof(size_part), "%" PRIu64 "/%" PRIu64 " KiB", done_kb, total_kb);
+    }
+
+    char rate_part[32];
+    rate_part[0] = '\0';
+    uint64_t dt_ms = (now >= p->start_ms) ? (now - p->start_ms) : 0;
+    if (dt_ms >= 100u && clamped > 0) {
+        uint64_t rate_x10 = ((clamped / 1024u) * 10000u) / (1024u * dt_ms);
+        snprintf(rate_part, sizeof(rate_part), " (%" PRIu64 ".%" PRIu64 " MiB/s)",
+                 rate_x10 / 10u, rate_x10 % 10u);
+    }
+
+    char line[256];
+    int n = 0;
+    if (p->is_chr) {
+        n = snprintf(line, sizeof(line), "\r  %-20s [%s] %3d%%  %s%s%s%s\033[K",
+                     p->label, bar, pct, size_part, rate_part,
+                     (suffix && *suffix) ? "  " : "",
+                     (suffix && *suffix) ? suffix : "");
+    } else {
+        n = snprintf(line, sizeof(line), "  %-20s [%s] %3d%%  %s%s%s%s\n",
+                     p->label, bar, pct, size_part, rate_part,
+                     (suffix && *suffix) ? "  " : "",
+                     (suffix && *suffix) ? suffix : "");
+    }
+    if (n > 0) {
+        size_t wlen = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1u;
+        (void)write_all(p->fd, (const uint8_t *)line, wlen);
+    }
+    p->last_draw_ms = now;
+    p->last_pct = pct;
+    p->drawn = true;
+}
+
+static void console_progress_finish(console_progress *p, uint64_t done, const char *suffix) {
+    if (p->fd < 0) return;
+    console_progress_draw(p, done, suffix, true);
+    if (p->is_chr && p->drawn) {
+        const uint8_t nl = '\n';
+        (void)write_all(p->fd, &nl, 1);
+    }
+    close(p->fd);
+    p->fd = -1;
+}
+
 /* ---------- Subcommands ---------- */
 
 static int cmd_sha256(const char *path) {
@@ -238,20 +371,40 @@ static int cmd_sha256(const char *path) {
         if (close_fd) close(fd);
         return 1;
     }
+    console_progress prog;
+    memset(&prog, 0, sizeof(prog));
+    prog.fd = -1;
+    if (close_fd) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            const char *lbl = getenv("SPX_OTA_PROGRESS_LABEL");
+            if (lbl && *lbl) {
+                console_progress_init(&prog, lbl, (uint64_t)st.st_size, 0);
+            } else {
+                console_progress_init(&prog, "Verifying SHA-256", (uint64_t)st.st_size, DEFAULT_HASH_PROGRESS_MIN_BYTES);
+            }
+            console_progress_draw(&prog, 0, NULL, true);
+        }
+    }
     sha256_ctx ctx;
     sha256_init(&ctx);
+    uint64_t done = 0;
     for (;;) {
         ssize_t n = read(fd, buf, IO_CHUNK);
         if (n < 0) {
             if (errno == EINTR) continue;
             fprintf(stderr, "read error: %s\n", strerror(errno));
+            console_progress_finish(&prog, done, "FAILED");
             free(buf);
             if (close_fd) close(fd);
             return 1;
         }
         if (n == 0) break;
         sha256_update(&ctx, buf, (size_t)n);
+        done += (uint64_t)n;
+        console_progress_draw(&prog, done, NULL, false);
     }
+    console_progress_finish(&prog, done, "done");
     free(buf);
     if (close_fd) close(fd);
     char hex[65];
@@ -484,6 +637,10 @@ static int cmd_inspect_super_used(int argc, char **argv) {
         }
     }
 
+    console_progress prog;
+    console_progress_init(&prog, "Checking super tail", super_len, 0);
+    console_progress_draw(&prog, 0, NULL, true);
+
     uint64_t pos = 0;
     uint64_t max_nz_end = 0;
     while (pos < super_len) {
@@ -493,12 +650,14 @@ static int cmd_inspect_super_used(int argc, char **argv) {
         if (n < 0) {
             if (errno == EINTR) continue;
             fprintf(stderr, "read error while inspecting super: %s\n", strerror(errno));
+            console_progress_finish(&prog, pos, "FAILED");
             free(buf);
             if (close_fd) close(fd);
             return 1;
         }
         if (n == 0) {
             fprintf(stderr, "unexpected EOF while inspecting super at %" PRIu64 "/%" PRIu64 "\n", pos, super_len);
+            console_progress_finish(&prog, pos, "FAILED");
             free(buf);
             if (close_fd) close(fd);
             return 1;
@@ -508,7 +667,9 @@ static int cmd_inspect_super_used(int argc, char **argv) {
             max_nz_end = pos + (uint64_t)nz_end;
         }
         pos += (uint64_t)n;
+        console_progress_draw(&prog, pos, NULL, false);
     }
+    console_progress_finish(&prog, pos, "done");
 
     free(buf);
     if (close_fd) close(fd);
@@ -530,16 +691,22 @@ static int copy_region_stream(int in_fd, uint8_t *buf, region_target *t) {
     uint64_t left = t->length;
     uint64_t done = 0;
     int last_pct = -1;
+    console_progress prog;
+    const char *prog_label = (strcmp(t->label, "SUPER") == 0) ? "Writing SUPER" : "Extracting ESP";
+    console_progress_init(&prog, prog_label, t->length, 0);
+    console_progress_draw(&prog, 0, NULL, true);
     while (left > 0) {
         size_t want = left > IO_CHUNK ? IO_CHUNK : (size_t)left;
         ssize_t n = read(in_fd, buf, want);
         if (n < 0) {
             if (errno == EINTR) continue;
             fprintf(stderr, "read error for %s: %s\n", t->label, strerror(errno));
+            console_progress_finish(&prog, done, "FAILED");
             return -1;
         }
         if (n == 0) {
             fprintf(stderr, "unexpected EOF while writing %s\n", t->label);
+            console_progress_finish(&prog, done, "FAILED");
             return -1;
         }
         size_t chunk_len = (size_t)n;
@@ -549,6 +716,7 @@ static int copy_region_stream(int in_fd, uint8_t *buf, region_target *t) {
             write_part = write_rem < (uint64_t)chunk_len ? (size_t)write_rem : chunk_len;
             if (write_all(t->fd, buf, write_part) != 0) {
                 fprintf(stderr, "write error for %s (%s): %s\n", t->label, t->dst, strerror(errno));
+                console_progress_finish(&prog, done, "FAILED");
                 return -1;
             }
             sha256_update(&t->sha, buf, write_part);
@@ -559,11 +727,13 @@ static int copy_region_stream(int in_fd, uint8_t *buf, region_target *t) {
             if (nz < tail_len) {
                 fprintf(stderr, "non-zero byte in truncated %s tail at offset %" PRIu64 "\n",
                         t->label, done + (uint64_t)write_part + (uint64_t)nz);
+                console_progress_finish(&prog, done, "FAILED");
                 return -1;
             }
         }
         left -= (uint64_t)chunk_len;
         done += (uint64_t)chunk_len;
+        console_progress_draw(&prog, done, NULL, false);
         int pct = (int)((done * 100u) / t->length);
         if (pct / 10 != last_pct / 10 || pct == 100) {
             last_pct = pct;
@@ -571,10 +741,13 @@ static int copy_region_stream(int in_fd, uint8_t *buf, region_target *t) {
                     t->label, pct, done, t->length);
         }
     }
+    console_progress_draw(&prog, done, "syncing...", true);
     if (fsync(t->fd) != 0) {
         fprintf(stderr, "fsync error for %s: %s\n", t->label, strerror(errno));
+        console_progress_finish(&prog, done, "FAILED");
         return -1;
     }
+    console_progress_finish(&prog, done, "done");
     t->done = true;
     return 0;
 }
@@ -1207,18 +1380,23 @@ static void sha256_bytes_to_hex(const uint8_t raw[32], char hex[65]) {
     hex[64] = '\0';
 }
 
-static int hash_fd_region(int fd, uint64_t offset, uint64_t length, uint8_t *buf, char hex[65]) {
+static int hash_fd_region(int fd, uint64_t offset, uint64_t length, uint8_t *buf, char hex[65],
+                          console_progress *prog) {
     sha256_ctx ctx;
     sha256_init(&ctx);
     uint64_t done = 0;
+    if (prog) console_progress_draw(prog, 0, NULL, true);
     while (done < length) {
         size_t want = (length - done) > IO_CHUNK ? IO_CHUNK : (size_t)(length - done);
         if (pread_exact(fd, buf, want, offset + done) != 0) {
+            if (prog) console_progress_finish(prog, done, "FAILED");
             return -1;
         }
         sha256_update(&ctx, buf, want);
         done += want;
+        if (prog) console_progress_draw(prog, done, NULL, false);
     }
+    if (prog) console_progress_finish(prog, done, "done");
     sha256_final_hex(&ctx, hex);
     return 0;
 }
@@ -1235,6 +1413,7 @@ static int cmd_capabilities(void) {
     puts("assemble-super");
     puts("write-gpt-5part");
     puts("copy-verify");
+    puts("console-progress");
     return 0;
 }
 
@@ -1258,8 +1437,15 @@ static int cmd_slice_sha256(int argc, char **argv) {
         close(fd);
         return 1;
     }
+    console_progress prog;
+    const char *lbl = getenv("SPX_OTA_PROGRESS_LABEL");
+    if (lbl && *lbl) {
+        console_progress_init(&prog, lbl, length, 0);
+    } else {
+        console_progress_init(&prog, "Verifying slice", length, DEFAULT_HASH_PROGRESS_MIN_BYTES);
+    }
     char hex[65];
-    int rc = hash_fd_region(fd, offset, length, buf, hex);
+    int rc = hash_fd_region(fd, offset, length, buf, hex, &prog);
     free(buf);
     close(fd);
     if (rc != 0) {
@@ -1344,7 +1530,7 @@ static int cmd_apply_delta(int argc, char **argv) {
 
     /* Verify source slice SHA-256 before writing any destination bytes. */
     char actual_src_hex[65];
-    if (hash_fd_region(src_fd, src_offset, src_bytes, buf, actual_src_hex) != 0) {
+    if (hash_fd_region(src_fd, src_offset, src_bytes, buf, actual_src_hex, NULL) != 0) {
         fprintf(stderr, "failed reading source slice %s@%" PRIu64 "+%" PRIu64 "\n", src_path, src_offset, src_bytes);
         free(buf);
         free(zeros);
@@ -1376,6 +1562,10 @@ static int cmd_apply_delta(int argc, char **argv) {
     uint64_t written = 0;
     bool saw_eof = false;
     int rc = 0;
+    console_progress delta_prog;
+    const char *delta_lbl = getenv("SPX_OTA_PROGRESS_LABEL");
+    console_progress_init(&delta_prog, (delta_lbl && *delta_lbl) ? delta_lbl : "Patching slice", hdr_dst_bytes, 0);
+    console_progress_draw(&delta_prog, 0, NULL, true);
 
     while (rc == 0) {
         uint8_t op = 0;
@@ -1423,6 +1613,7 @@ static int cmd_apply_delta(int argc, char **argv) {
                 cur_off += chunk;
                 rem -= chunk;
                 written += chunk;
+                console_progress_draw(&delta_prog, written, NULL, false);
             }
         } else if (op == 0x02u) {
             uint8_t args_buf[4];
@@ -1449,6 +1640,7 @@ static int cmd_apply_delta(int argc, char **argv) {
                 sha256_update(&dst_sha, zeros, chunk);
                 rem -= chunk;
                 written += chunk;
+                console_progress_draw(&delta_prog, written, NULL, false);
             }
         } else if (op == 0x03u) {
             uint8_t args_buf[4];
@@ -1479,6 +1671,7 @@ static int cmd_apply_delta(int argc, char **argv) {
                 sha256_update(&dst_sha, buf, chunk);
                 rem -= chunk;
                 written += chunk;
+                console_progress_draw(&delta_prog, written, NULL, false);
             }
         } else {
             fprintf(stderr, "unknown delta opcode: 0x%02x\n", op);
@@ -1487,10 +1680,14 @@ static int cmd_apply_delta(int argc, char **argv) {
         }
     }
 
+    if (rc == 0) {
+        console_progress_draw(&delta_prog, written, "syncing...", true);
+    }
     if (rc == 0 && fsync(dst_fd) != 0) {
         fprintf(stderr, "fsync %s: %s\n", dst_path, strerror(errno));
         rc = 1;
     }
+    console_progress_finish(&delta_prog, written, (rc == 0 && saw_eof && written == hdr_dst_bytes) ? "done" : "FAILED");
     if (close(dst_fd) != 0) rc = 1;
     close(src_fd);
     if (close_delta) close(delta_fd);
@@ -1616,6 +1813,9 @@ static int cmd_assemble_super(int argc, char **argv) {
     sha256_init(&wr_sha);
     uint64_t pos = 0;
     int rc = 0;
+    console_progress wr_prog;
+    console_progress_init(&wr_prog, "Writing SUPER", total_bytes, 0);
+    console_progress_draw(&wr_prog, 0, NULL, true);
 
     for (int i = 0; i < count && rc == 0; ++i) {
         while (pos < slices[i].offset && rc == 0) {
@@ -1628,6 +1828,7 @@ static int cmd_assemble_super(int argc, char **argv) {
             }
             sha256_update(&wr_sha, zeros, chunk);
             pos += chunk;
+            console_progress_draw(&wr_prog, pos, NULL, false);
         }
         int sfd = open(slices[i].path, O_RDONLY | O_CLOEXEC);
         if (sfd < 0) {
@@ -1651,6 +1852,7 @@ static int cmd_assemble_super(int argc, char **argv) {
             sha256_update(&wr_sha, buf, chunk);
             rem -= chunk;
             pos += chunk;
+            console_progress_draw(&wr_prog, pos, NULL, false);
         }
         close(sfd);
     }
@@ -1665,12 +1867,17 @@ static int cmd_assemble_super(int argc, char **argv) {
         }
         sha256_update(&wr_sha, zeros, chunk);
         pos += chunk;
+        console_progress_draw(&wr_prog, pos, NULL, false);
     }
 
+    if (rc == 0) {
+        console_progress_draw(&wr_prog, pos, "syncing...", true);
+    }
     if (rc == 0 && fsync(dst_fd) != 0) {
         fprintf(stderr, "fsync %s: %s\n", target_path, strerror(errno));
         rc = 1;
     }
+    console_progress_finish(&wr_prog, pos, rc == 0 ? "done" : "FAILED");
 
     char wr_hex[65], rb_hex[65];
     sha256_final_hex(&wr_sha, wr_hex);
@@ -1684,7 +1891,9 @@ static int cmd_assemble_super(int argc, char **argv) {
             (void)ioctl(dst_fd, BLKFLSBUF, 0);
         }
         (void)posix_fadvise(dst_fd, 0, (off_t)total_bytes, POSIX_FADV_DONTNEED);
-        if (hash_fd_region(dst_fd, 0, total_bytes, buf, rb_hex) != 0) {
+        console_progress rb_prog;
+        console_progress_init(&rb_prog, "Verifying SUPER", total_bytes, 0);
+        if (hash_fd_region(dst_fd, 0, total_bytes, buf, rb_hex, &rb_prog) != 0) {
             fprintf(stderr, "super readback failed\n");
             rc = 1;
         } else if (strcmp(rb_hex, expected_sha) != 0) {

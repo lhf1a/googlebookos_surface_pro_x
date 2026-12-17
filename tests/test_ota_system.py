@@ -1126,6 +1126,105 @@ esac
             self.assertNotEqual(p_ext_bad.returncode, 0)
             self.assertIn('non-zero byte in truncated SUPER tail', p_ext_bad.stderr)
 
+    def test_ota_stage_console_progress_output_and_clean_logs(self):
+        caps = subprocess.check_output([str(self.host_tool), 'capabilities'], text=True).splitlines()
+        self.assertIn('console-progress', caps)
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            mib = 1024 * 1024
+            esp_dir = make_esp_tree(td / 'esp', kernel=b'OLD-K', initramfs=b'OLD-I', fw_extra=b'OLD-FW', release='v1.0')
+            new_esp = make_esp_tree(td / 'new-esp', kernel=b'NEW-K', initramfs=b'NEW-I', fw_extra=b'NEW-FW', release='v1.1')
+            super_dev = td / 'super.dev'
+            super_dev.write_bytes(b'0' * (2 * mib))
+            new_super = b'N' * (2 * mib)
+            new_img = td / 'new.img'
+            make_synthetic_gpt_image(new_img, new_super, b'E' * mib)
+            pkg_gz = td / 'pending.img.gz'
+            pkg_gz.write_bytes(gzip.compress(new_img.read_bytes(), compresslevel=1))
+            pkg_sha = hashlib.sha256(pkg_gz.read_bytes()).hexdigest()
+
+            data_dir = td / 'userdata'
+            (data_dir / 'ota').mkdir(parents=True)
+            (data_dir / 'ota/pending.pkg').write_bytes(pkg_gz.read_bytes())
+            (esp_dir / 'SPX-OTA-PENDING').write_text(
+                f'PACKAGE_REL=ota/pending.pkg\nPACKAGE_SHA256={pkg_sha}\n'
+                'PACKAGE_KIND=full-img-gz\nAPPLY_SUPER=1\nWIPE_DATA=0\nVERSION=v1.0.6\n'
+            )
+
+            console_log = td / 'console.txt'
+            env = dict(
+                os.environ,
+                SPX_OTA_ESP=str(esp_dir),
+                SPX_OTA_RUN=str(td / 'run'),
+                SPX_OTA_TOOL=str(self.host_tool),
+                SPX_OTA_SUPER_DEV=str(super_dev),
+                SPX_OTA_DATA_DIR=str(data_dir),
+                SPX_OTA_ESP_SRC_DIR=str(new_esp),
+                SPX_OTA_NO_REBOOT='1',
+                SPX_OTA_CONSOLE=str(console_log),
+            )
+            p = subprocess.run(['sh', str(ROOT / 'probe/ota/spx-ota-stage')], env=env, text=True, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
+            out = console_log.read_text(encoding='utf-8')
+            self.assertIn('Googlebook OS for Surface Pro X - Offline System Update', out)
+            self.assertIn('Version : v1.0.6 (full-img-gz)', out)
+            self.assertIn('Do NOT power off', out)
+            for idx in range(1, 6):
+                self.assertIn(f'[Step {idx}/5]', out)
+            self.assertIn('Verifying package', out)
+            self.assertIn('Writing SUPER', out)
+            self.assertIn('Extracting ESP', out)
+            self.assertIn('100%', out)
+            self.assertIn('ESP files [', out)
+            self.assertIn('verified and synced.', out)
+            self.assertIn('Update complete! Rebooting into updated system...', out)
+            # Persistent log file remains clean line-oriented text without ANSI/CR control codes.
+            last_log = (esp_dir / 'SPX-OTA-LAST.log').read_text(encoding='utf-8')
+            self.assertNotIn('\r', last_log)
+            self.assertNotIn('\x1b', last_log)
+            self.assertIn('OTA_STREAM SUPER 100%', last_log)
+
+            # Error path prints clear error banner to console.
+            err_console = td / 'console-err.txt'
+            (data_dir / 'ota/pending.pkg').write_bytes(b'corrupted')
+            (esp_dir / 'SPX-OTA-PENDING').write_text(
+                f'PACKAGE_REL=ota/pending.pkg\nPACKAGE_SHA256={"b"*64}\n'
+                'PACKAGE_KIND=full-img-gz\nAPPLY_SUPER=1\nWIPE_DATA=0\nVERSION=v1.0.6-bad\n'
+            )
+            env_err = dict(env, SPX_OTA_CONSOLE=str(err_console))
+            p_err = subprocess.run(['sh', str(ROOT / 'probe/ota/spx-ota-stage')], env=env_err, text=True, capture_output=True)
+            self.assertNotEqual(p_err.returncode, 0)
+            err_out = err_console.read_text(encoding='utf-8')
+            self.assertIn('[ERROR] Offline system update failed: package_sha256_mismatch', err_out)
+            self.assertIn('SPX-OTA-LAST.log', err_out)
+
+            # Online pending reboot prints brief finalization notice, while normal STATUS=OK stays silent.
+            (esp_dir / 'SPX-OTA-RESULT.txt').write_text(
+                'STATUS=APPLIED_PENDING_REBOOT\nVERSION=v1.0.6\nPACKAGE_KIND=manifest\nAPPLY_SUPER=0\nWIPE_DATA=0\nERROR=\n',
+                encoding='utf-8',
+            )
+            fin_console = td / 'console-fin.txt'
+            p_fin = subprocess.run(
+                ['sh', str(ROOT / 'probe/ota/spx-ota-stage')],
+                env=dict(env, SPX_OTA_CONSOLE=str(fin_console)),
+                text=True, capture_output=True,
+            )
+            self.assertEqual(p_fin.returncode, 0, p_fin.stderr + p_fin.stdout)
+            fin_out = fin_console.read_text(encoding='utf-8')
+            self.assertIn('Finalizing system update', fin_out)
+            self.assertIn('Update finalized', fin_out)
+
+            quiet_console = td / 'console-quiet.txt'
+            p_quiet = subprocess.run(
+                ['sh', str(ROOT / 'probe/ota/spx-ota-stage')],
+                env=dict(env, SPX_OTA_CONSOLE=str(quiet_console)),
+                text=True, capture_output=True,
+            )
+            self.assertEqual(p_quiet.returncode, 0, p_quiet.stderr + p_quiet.stdout)
+            self.assertFalse(quiet_console.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

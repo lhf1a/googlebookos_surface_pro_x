@@ -8,11 +8,12 @@
   - `detect` (identifies `full-img` / `gzip` / `manifest`)
   - `inspect-gpt` (parses full disk image GPT for `super` and `SQ2PROBE` offsets and sizes)
   - `extract-stream` (single-pass streaming decompression/extraction with `super` and `esp.fat` SHA-256 calculation)
-  - `capabilities`, `slice-sha256`, `apply-delta` (`SPXDLT01` 4 KiB block-delta reconstruction), and `assemble-super` (multi-slice readback-verified `super` flashing)
+  - `capabilities`, `slice-sha256`, `apply-delta` (`SPXDLT01` 4 KiB block-delta reconstruction), `assemble-super` (multi-slice readback-verified `super` flashing), and throttled live console progress bars via `SPX_OTA_CONSOLE` (`console-progress`)
 - `probe/ota/spx-ota-stage`: Early initramfs offline updater running after `prepare-native-ssd` discovers the disk and mounts `/media/esp`, before `sq2-loop-slice` mounts `super` (skipped in Rescue Mode `sq2.rescue=1`):
   - Consumes `/media/esp/SPX-OTA-PENDING` and atomically renames it to `SPX-OTA-INPROGRESS` to prevent reboot loops
   - Supports incremental/full `manifest` `.tar.gz` (including `SUPER_MODE=delta` per-slice block deltas) and full `.img` / `.img.gz`
   - Verifies package and source slice SHA-256s, reconstructs slices safely under `/data/ota/super-stage/`, readback-verifies `super`, syncs ESP, refreshes full `dalvik-cache` + `package_cache` when `APPLY_SUPER=1`, and writes `SPX-OTA-RESULT.txt` and `SPX-OTA-LAST.log`
+  - Renders an ASCII status banner, `[Step 1/5]`..`[Step 5/5]` stage logs, live MiB/%/throughput progress bars, and error summaries directly to `/dev/console` (or `SPX_OTA_CONSOLE`), while keeping `/logs/spx-ota-stage.txt` and `SPX-OTA-LAST.log` free of terminal control codes
   - Supports `WIPE_DATA=0` (default, preserving `userdata` and touch calibration) or `WIPE_DATA=1` (clean install: wipes `userdata`, `metadata`, `misc`)
 - `probe/ota/spx-ota-boot`: Background root OTA bridge daemon after Android boots:
   - Takes over `android.settings.SYSTEM_UPDATE_SETTINGS`, enabling `org.surface.advancedcontrol/.SystemUpdateActivity` and disabling conflicting update pages

@@ -23,6 +23,43 @@ DATA_DIR_OVERRIDE="${SPX_OTA_DATA_DIR:-}"
 META_DIR_OVERRIDE="${SPX_OTA_META_DIR:-}"
 ESP_SRC_OVERRIDE="${SPX_OTA_ESP_SRC_DIR:-}"
 
+CONSOLE_DEV=""
+if [ "${SPX_OTA_CONSOLE+x}" = "x" ]; then
+    CONSOLE_DEV="$SPX_OTA_CONSOLE"
+elif [ -c /dev/console ] && [ -w /dev/console ]; then
+    CONSOLE_DEV="/dev/console"
+elif [ -c /dev/tty0 ] && [ -w /dev/tty0 ]; then
+    CONSOLE_DEV="/dev/tty0"
+fi
+CONSOLE_IS_CHR=0
+if [ -n "$CONSOLE_DEV" ]; then
+    [ -c "$CONSOLE_DEV" ] && CONSOLE_IS_CHR=1
+    export SPX_OTA_CONSOLE="$CONSOLE_DEV"
+fi
+
+console_line() {
+    [ -n "$CONSOLE_DEV" ] || return 0
+    printf '%s\n' "$*" >> "$CONSOLE_DEV" 2>/dev/null || true
+}
+
+console_inline() {
+    [ -n "$CONSOLE_DEV" ] || return 0
+    if [ "$CONSOLE_IS_CHR" = 1 ]; then
+        printf '\r  %s\033[K' "$*" >> "$CONSOLE_DEV" 2>/dev/null || true
+    else
+        printf '  %s\n' "$*" >> "$CONSOLE_DEV" 2>/dev/null || true
+    fi
+}
+
+console_inline_done() {
+    [ -n "$CONSOLE_DEV" ] || return 0
+    if [ "$CONSOLE_IS_CHR" = 1 ]; then
+        printf '\r  %s\033[K\n' "$*" >> "$CONSOLE_DEV" 2>/dev/null || true
+    else
+        printf '  %s\n' "$*" >> "$CONSOLE_DEV" 2>/dev/null || true
+    fi
+}
+
 refresh_android_package_caches() {
     _root="$1"
     _full_dalvik="${2:-0}"
@@ -52,6 +89,8 @@ if [ ! -f "$PENDING_FILE" ]; then
     # Online ESP-only OTA writes STATUS=APPLIED_PENDING_REBOOT before rebooting.
     # Reaching early boot in the new initramfs means the reboot has completed.
     if [ -f "$RESULT_FILE" ] && [ ! -L "$RESULT_FILE" ] && grep -qx 'STATUS=APPLIED_PENDING_REBOOT' "$RESULT_FILE" 2>/dev/null; then
+        console_line ""
+        console_line "[SPX OTA] Finalizing system update (refreshing app cache)..."
         if [ -n "$DATA_DIR_OVERRIDE" ]; then
             refresh_android_package_caches "$DATA_DIR_OVERRIDE"
             printf 'SPX_OTA: Online OTA reboot completed; refreshed Android package_cache and vendor APK dalvik-cache.\n'
@@ -70,6 +109,7 @@ if [ ! -f "$PENDING_FILE" ]; then
             mv -f "$_tmp_res" "$RESULT_FILE" 2>/dev/null || rm -f "$_tmp_res" 2>/dev/null || true
             sync 2>/dev/null || true
         fi
+        console_line "[SPX OTA] Update finalized. Continuing boot..."
     fi
     exit 0
 fi
@@ -81,6 +121,54 @@ mkdir -p "$RUN_DIR"
 log() {
     printf 'SPX_OTA: %s\n' "$*"
     printf 'SPX_OTA: %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true
+    console_line "  $*"
+}
+
+log_quiet() {
+    printf 'SPX_OTA: %s\n' "$*"
+    printf 'SPX_OTA: %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+step() {
+    _st_num="$1"
+    _st_tot="$2"
+    shift 2
+    printf 'SPX_OTA: [%s/%s] %s\n' "$_st_num" "$_st_tot" "$*"
+    printf 'SPX_OTA: [%s/%s] %s\n' "$_st_num" "$_st_tot" "$*" >> "$LOG_FILE" 2>/dev/null || true
+    console_line ""
+    console_line "[Step ${_st_num}/${_st_tot}] $*"
+}
+
+print_start_banner() {
+    _mode_desc="Keep user data (apps, settings & touch calibration)"
+    if [ "${WIPE_DATA:-0}" = "1" ]; then
+        _mode_desc="Clean install (WIPE userdata, metadata & misc)"
+    fi
+    console_line ""
+    console_line "============================================================"
+    console_line "  Googlebook OS for Surface Pro X - Offline System Update"
+    console_line "============================================================"
+    console_line "  Version : ${VERSION:-unknown} (${PACKAGE_KIND:-unknown})"
+    console_line "  Mode    : ${_mode_desc}"
+    console_line "  Power   : Keep power connected. Do NOT power off!"
+    console_line "============================================================"
+}
+
+print_done_banner() {
+    console_line ""
+    console_line "============================================================"
+    console_line "  Update complete! Rebooting into updated system..."
+    console_line "============================================================"
+}
+
+print_fail_banner() {
+    _err_reason="$1"
+    console_line ""
+    console_line "============================================================"
+    console_line "  [ERROR] Offline system update failed: ${_err_reason}"
+    console_line "  Log saved to /media/esp/SPX-OTA-LAST.log"
+    console_line "  Previous boot entry preserved; continuing boot..."
+    console_line "============================================================"
 }
 
 is_hex64() {
@@ -236,10 +324,14 @@ trap cleanup EXIT
 
 fail_ota() {
     _reason="$1"
-    log "FAILED: $_reason"
+    log_quiet "FAILED: $_reason"
+    print_fail_banner "$_reason"
     write_result "ERROR" "$_reason"
     rm -f "$INPROG_FILE" 2>/dev/null || true
     sync 2>/dev/null || true
+    if [ "$NO_REBOOT" != "1" ] && [ "$CONSOLE_IS_CHR" = "1" ]; then
+        sleep 3 2>/dev/null || true
+    fi
     exit 1
 }
 
@@ -267,7 +359,8 @@ done < "$PENDING_FILE"
 mv -f "$PENDING_FILE" "$INPROG_FILE"
 sync 2>/dev/null || true
 
-log "Starting offline OTA: kind=$PACKAGE_KIND version=$VERSION apply_super=$APPLY_SUPER wipe_data=$WIPE_DATA"
+print_start_banner
+log_quiet "Starting offline OTA: kind=$PACKAGE_KIND version=$VERSION apply_super=$APPLY_SUPER wipe_data=$WIPE_DATA"
 
 [ -x "$OTA_TOOL" ] || fail_ota "missing_ota_tool"
 is_safe_relpath "$PACKAGE_REL" || fail_ota "invalid_package_path"
@@ -291,10 +384,13 @@ fi
 PKG_PATH="$DATA_ROOT/$PACKAGE_REL"
 [ -f "$PKG_PATH" ] && [ ! -L "$PKG_PATH" ] || fail_ota "package_not_found"
 
-log "Verifying package SHA-256..."
-ACTUAL_PKG_SHA="$("$OTA_TOOL" sha256 "$PKG_PATH" 2>>"$LOG_FILE")" || fail_ota "package_hash_error"
+_pkg_bytes="$(stat -c '%s' "$PKG_PATH" 2>/dev/null || echo 0)"
+_pkg_mib="$(awk -v b="$_pkg_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+step 1 5 "Verifying update package integrity (${_pkg_mib} MiB)..."
+ACTUAL_PKG_SHA="$(SPX_OTA_PROGRESS_LABEL="Verifying package" "$OTA_TOOL" sha256 "$PKG_PATH" 2>>"$LOG_FILE")" || fail_ota "package_hash_error"
 [ "$ACTUAL_PKG_SHA" = "$PACKAGE_SHA256" ] || fail_ota "package_sha256_mismatch"
-log "Package SHA-256 verified: $ACTUAL_PKG_SHA"
+log_quiet "Package SHA-256 verified: $ACTUAL_PKG_SHA"
+console_line "  Package checksum verified."
 
 copy_esp_file_atomic() {
     _src="$1"
@@ -302,7 +398,7 @@ copy_esp_file_atomic() {
     _expected_sha="${3:-}"
     is_safe_relpath "$_rel" || fail_ota "unsafe_esp_path"
     if is_preserved_esp_path "$_rel"; then
-        log "Preserving device-local ESP file: $_rel"
+        log_quiet "Preserving device-local ESP file: $_rel"
         return 0
     fi
     _dst="$ESP_DIR/$_rel"
@@ -366,7 +462,7 @@ resolve_source_slice_offset() {
         _rs_end="$(awk -v o="$_rs_off" -v l="$_rs_src_bytes" 'BEGIN { printf "%.0f", o + l }')"
         _rs_fits="$(awk -v e="$_rs_end" -v m="$_rs_super_max" 'BEGIN { print (e <= m) ? 1 : 0 }')"
         [ "$_rs_fits" = "1" ] || continue
-        _rs_got="$("$OTA_TOOL" slice-sha256 "$SUPER_DEV" "$_rs_off" "$_rs_src_bytes" 2>>"$LOG_FILE" || true)"
+        _rs_got="$(SPX_OTA_PROGRESS_LABEL="Verify $_rs_name" "$OTA_TOOL" slice-sha256 "$SUPER_DEV" "$_rs_off" "$_rs_src_bytes" 2>>"$LOG_FILE" || true)"
         if [ "$_rs_got" = "$_rs_src_sha" ]; then
             printf '%s\n' "$_rs_off"
             return 0
@@ -444,14 +540,14 @@ apply_super_delta_manifest() {
         _out_img="$_stage_dir/$_s_name.img"
         _delta_in="$_pkg_dir/$_d_arc"
         [ -f "$_delta_in" ] && [ ! -L "$_delta_in" ] || fail_ota "super_delta_missing_file:$_s_name"
-        log "  applying delta for $_s_name ($_s_bytes -> $_d_bytes B)..."
-        _dout="$("$OTA_TOOL" apply-delta "$SUPER_DEV" "$_src_off" "$_s_bytes" "$_out_img" "$_delta_in" 2>>"$LOG_FILE")" || fail_ota "super_delta_apply_failed:$_s_name"
+        log_quiet "  applying delta for $_s_name ($_s_bytes -> $_d_bytes B)..."
+        _dout="$(SPX_OTA_PROGRESS_LABEL="Patch $_s_name" "$OTA_TOOL" apply-delta "$SUPER_DEV" "$_src_off" "$_s_bytes" "$_out_img" "$_delta_in" 2>>"$LOG_FILE")" || fail_ota "super_delta_apply_failed:$_s_name"
         rm -f "$_delta_in" 2>/dev/null || true
         _got_sha="$(printf '%s\n' "$_dout" | sed -n 's/^DELTA_DST_SHA256=//p' | head -n 1)"
         _got_bytes="$(printf '%s\n' "$_dout" | sed -n 's/^DELTA_DST_BYTES=//p' | head -n 1)"
         _got_ok="$(printf '%s\n' "$_dout" | sed -n 's/^DELTA_VERIFIED=//p' | head -n 1)"
         [ "$_got_ok" = "1" ] && [ "$_got_sha" = "$_d_sha" ] && [ "$_got_bytes" = "$_d_bytes" ] || fail_ota "super_delta_verify_mismatch:$_s_name"
-        log "  reconstructed $_s_name verified: $_got_sha"
+        log_quiet "  reconstructed $_s_name verified: $_got_sha"
         set -- "$@" "$_d_off" "$_out_img"
     done < "$_resolved_file"
 
@@ -472,7 +568,7 @@ apply_super_delta_manifest() {
 apply_manifest_package() {
     mkdir -p "$RUN_DIR/work/meta" "$RUN_DIR/esp-stage"
     ESP_STAGE_DIR="$RUN_DIR/esp-stage"
-    log "Extracting OTA manifest..."
+    step 2 5 "Reading OTA package manifest..."
     extract_manifest_member_fast "$RUN_DIR/work/meta" ota-manifest.kv ota-files.tsv || fail_ota "manifest_extract_failed"
     [ -f "$RUN_DIR/work/meta/ota-manifest.kv" ] || fail_ota "manifest_kv_missing"
     [ -f "$RUN_DIR/work/meta/ota-files.tsv" ] || fail_ota "manifest_files_missing"
@@ -502,6 +598,7 @@ apply_manifest_package() {
 
     if [ "$M_SUPER_MODE" = "delta" ]; then
         APPLY_SUPER="1"
+        step 3 5 "Applying incremental system update (super-delta)..."
         apply_super_delta_manifest "$M_SUPER_DELTA_TSV" "$M_SUPER_BYTES" "$M_SUPER_SHA256"
     elif [ "$M_SUPER_INCLUDED" = "1" ]; then
         is_safe_relpath "$M_SUPER_ARCHIVE" || fail_ota "invalid_super_archive_path"
@@ -510,20 +607,26 @@ apply_manifest_package() {
         _target_super_bytes="$(block_size_bytes "$SUPER_DEV")" || fail_ota "super_size_read_failed"
         _super_fits="$(awk -v t="$_target_super_bytes" -v n="$M_SUPER_BYTES" 'BEGIN { print (t >= n) ? 1 : 0 }')"
         [ "$_super_fits" = "1" ] || fail_ota "super_partition_too_small"
-        log "Streaming super partition ($M_SUPER_BYTES bytes)..."
+        _super_mib="$(awk -v b="$M_SUPER_BYTES" 'BEGIN { printf "%.0f", b / 1048576 }')"
+        step 3 5 "Writing system partition (super, ${_super_mib} MiB)..."
         _stream_out="$(tar -xzOf "$PKG_PATH" "$M_SUPER_ARCHIVE" 2>>"$LOG_FILE" | "$OTA_TOOL" extract-stream "$SUPER_DEV" 0 "$M_SUPER_BYTES" - 0 0 2>>"$LOG_FILE")" || fail_ota "super_write_failed"
         _written_sha="$(printf '%s\n' "$_stream_out" | sed -n 's/^SUPER_SHA256=//p' | head -n 1)"
         [ "$_written_sha" = "$M_SUPER_SHA256" ] || fail_ota "super_sha256_mismatch"
-        log "Super partition updated and verified: $_written_sha"
+        log_quiet "Super partition updated and verified: $_written_sha"
+        console_line "  System partition (super) verified."
+    else
+        step 3 5 "System partition (super) unchanged; skipping."
     fi
 
+    step 4 5 "Verifying and updating EFI boot files..."
     if [ "$ESP_STAGE_DIR" = "$RUN_DIR/esp-stage" ]; then
         log "Extracting ESP payload files..."
         tar -xzf "$PKG_PATH" -C "$ESP_STAGE_DIR" payload/esp 2>>"$LOG_FILE" || fail_ota "esp_payload_extract_failed"
     fi
 
     # Pre-verify every blob in ota-files.tsv before touching /media/esp.
-    log "Verifying staged ESP file checksums..."
+    _esp_total="$(awk -F '\t' '$1=="PUT" {c++} END {print c+0}' "$RUN_DIR/work/meta/ota-files.tsv")"
+    log "Verifying staged ESP file checksums ($_esp_total files)..."
     while IFS='	' read -r _act _dst_rel _blob_rel _sha _sz; do
         [ -n "$_act" ] || continue
         case "$_act" in
@@ -546,10 +649,13 @@ apply_manifest_package() {
     done < "$RUN_DIR/work/meta/ota-files.tsv"
 
     log "Applying verified ESP updates..."
+    _esp_idx=0
     while IFS='	' read -r _act _dst_rel _blob_rel _sha _sz; do
         [ -n "$_act" ] || continue
         case "$_act" in
             PUT)
+                _esp_idx=$(( _esp_idx + 1 ))
+                console_inline "ESP files [${_esp_idx}/${_esp_total}] $_dst_rel"
                 copy_esp_file_atomic "$ESP_STAGE_DIR/$_blob_rel" "$_dst_rel" "$_sha"
                 ;;
             DEL)
@@ -559,10 +665,11 @@ apply_manifest_package() {
                 ;;
         esac
     done < "$RUN_DIR/work/meta/ota-files.tsv"
+    console_inline_done "ESP files [${_esp_total}/${_esp_total}] verified and synced."
     ensure_grub_boots_sq2nat "$ESP_DIR" "$ESP_STAGE_DIR/payload/esp/EFI/BOOT/grub.cfg"
     rm -rf "$DATA_ROOT/ota/super-stage" 2>/dev/null || true
     sync 2>/dev/null || true
-    log "Manifest OTA files applied cleanly."
+    log_quiet "Manifest OTA files applied cleanly."
 }
 
 sync_esp_tree_from_dir() {
@@ -572,28 +679,33 @@ sync_esp_tree_from_dir() {
     [ -f "$_src_root/EFI/SQ2Nat/Image" ] || fail_ota "esp_missing_kernel"
     [ -f "$_src_root/EFI/SQ2Nat/initramfs.cpio.gz" ] || fail_ota "esp_missing_initramfs"
 
-    log "Syncing full ESP payload (preserving grub.cfg and device state)..."
+    step 4 5 "Updating EFI boot files (preserving GRUB & device state)..."
     # Walk all regular files in source ESP tree.
     (
         cd "$_src_root"
         find . -type f | sed 's|^\./||' | sort
     ) > "$RUN_DIR/esp-filelist.txt"
 
+    _esp_total="$(awk 'NF>0 {c++} END {print c+0}' "$RUN_DIR/esp-filelist.txt")"
+    _esp_idx=0
     while IFS= read -r _rel; do
         [ -n "$_rel" ] || continue
+        _esp_idx=$(( _esp_idx + 1 ))
         if is_preserved_esp_path "$_rel"; then
             continue
         fi
+        console_inline "ESP files [${_esp_idx}/${_esp_total}] $_rel"
         _src_sha="$("$OTA_TOOL" sha256 "$_src_root/$_rel" 2>>"$LOG_FILE")" || fail_ota "esp_src_hash_failed"
         copy_esp_file_atomic "$_src_root/$_rel" "$_rel" "$_src_sha"
     done < "$RUN_DIR/esp-filelist.txt"
+    console_inline_done "ESP files [${_esp_total}/${_esp_total}] verified and synced."
     ensure_grub_boots_sq2nat "$ESP_DIR" "$_src_root/EFI/BOOT/grub.cfg"
     sync 2>/dev/null || true
-    log "Full ESP tree synced cleanly."
+    log_quiet "Full ESP tree synced cleanly."
 }
 
 apply_full_image_package() {
-    log "Inspecting full image GPT..."
+    step 2 5 "Reading disk image partition table (GPT)..."
     if [ "$PACKAGE_KIND" = "full-img-gz" ]; then
         _gpt="$(gzip -dc "$PKG_PATH" 2>>"$LOG_FILE" | "$OTA_TOOL" inspect-gpt - 2>>"$LOG_FILE")" || fail_ota "gpt_inspect_failed"
     else
@@ -638,7 +750,9 @@ EOF
     fi
 
     _esp_fat="$RUN_DIR/esp.fat"
-    log "Streaming full image: super($_super_write_len/$_super_len bytes) + SQ2PROBE($_esp_len bytes)..."
+    _super_mib="$(awk -v b="$_super_write_len" 'BEGIN { printf "%.0f", b / 1048576 }')"
+    _esp_mib="$(awk -v b="$_esp_len" 'BEGIN { printf "%.0f", b / 1048576 }')"
+    step 3 5 "Writing system partition (super ${_super_mib} MiB) & extracting boot image (${_esp_mib} MiB)..."
     if [ "$PACKAGE_KIND" = "full-img-gz" ]; then
         if [ "$_super_write_len" != "$_super_len" ]; then
             _stream_out="$(gzip -dc "$PKG_PATH" 2>>"$LOG_FILE" | "$OTA_TOOL" extract-stream "$SUPER_DEV" "$_super_off" "$_super_len" "$_esp_fat" "$_esp_off" "$_esp_len" "$_super_write_len" 2>>"$LOG_FILE")" || fail_ota "full_image_stream_failed"
@@ -652,7 +766,7 @@ EOF
             _stream_out="$("$OTA_TOOL" extract-stream "$SUPER_DEV" "$_super_off" "$_super_len" "$_esp_fat" "$_esp_off" "$_esp_len" < "$PKG_PATH" 2>>"$LOG_FILE")" || fail_ota "full_image_stream_failed"
         fi
     fi
-    log "Stream extraction finished: $(printf '%s' "$_stream_out" | tr '\n' ' ')"
+    log_quiet "Stream extraction finished: $(printf '%s' "$_stream_out" | tr '\n' ' ')"
 
     if [ -n "$ESP_SRC_OVERRIDE" ]; then
         sync_esp_tree_from_dir "$ESP_SRC_OVERRIDE"
@@ -728,6 +842,7 @@ case "$PACKAGE_KIND" in
 esac
 
 if [ "$WIPE_DATA" = "1" ]; then
+    step 5 5 "Wiping userdata, metadata, and misc (clean install)..."
     perform_clean_wipe
 else
     # Clean up staged OTA package under ota/ to reclaim user storage.
@@ -741,9 +856,9 @@ else
         _full_dalvik="1"
     fi
     if [ "$_full_dalvik" = "1" ]; then
-        log "Super updated: refreshing full Android package_cache and dalvik-cache..."
+        step 5 5 "Refreshing full Android package and runtime caches..."
     else
-        log "Refreshing Android package_cache and vendor APK dalvik-cache..."
+        step 5 5 "Refreshing Android package and vendor runtime caches..."
     fi
     refresh_android_package_caches "$DATA_ROOT" "$_full_dalvik"
     if [ "$DATA_MOUNTED" = 1 ]; then
@@ -756,7 +871,8 @@ fi
 write_result "OK" ""
 rm -f "$INPROG_FILE" 2>/dev/null || true
 sync 2>/dev/null || true
-log "OTA completed successfully; rebooting into updated system."
+log_quiet "OTA completed successfully; rebooting into updated system."
+print_done_banner
 
 if [ "$NO_REBOOT" != "1" ]; then
     reboot -f

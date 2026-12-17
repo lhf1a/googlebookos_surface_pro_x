@@ -8,11 +8,12 @@
   - `detect`（识别 `full-img` / `gzip` / `manifest`）
   - `inspect-gpt`（解析完整磁盘镜像 GPT，`super` 与 `SQ2PROBE` 偏移与大小）
   - `extract-stream`（单遍流式解压/提取并计算 `super` 与 `esp.fat` 的 SHA-256）
-  - `capabilities`、`slice-sha256`、`apply-delta`（`SPXDLT01` 4 KiB 块增量还原）、`assemble-super`（多切片回读校验刷写 `super`）
+  - `capabilities`、`slice-sha256`、`apply-delta`（`SPXDLT01` 4 KiB 块增量还原）、`assemble-super`（多切片回读校验刷写 `super`）及基于 `SPX_OTA_CONSOLE` 的节流终端进度条（`console-progress`）
 - `probe/ota/spx-ota-stage`：initramfs 早期离线升级器，在 `prepare-native-ssd` 发现磁盘与挂载 `/media/esp` 之后、`sq2-loop-slice` 挂载 `super` 之前执行，救援模式 `sq2.rescue=1` 下自动跳过：
   - 消费 `/media/esp/SPX-OTA-PENDING` 并原子重命名为 `SPX-OTA-INPROGRESS`，防止重启死循环
   - 支持增量/全量 `manifest` `.tar.gz`（含 `SUPER_MODE=delta` 按切片块增量）与完整 `.img` / `.img.gz`
   - 校验包体与源切片 SHA-256、在 `/data/ota/super-stage/` 安全重构并回读校验 `super`、同步 ESP、`APPLY_SUPER=1` 时刷新全量 `dalvik-cache` 与 `package_cache`、写入 `SPX-OTA-RESULT.txt` 与 `SPX-OTA-LAST.log`
+  - 通过 `/dev/console`（或 `SPX_OTA_CONSOLE`）向屏幕实时输出纯 ASCII 升级横幅、`[Step 1/5]`~`[Step 5/5]` 分步状态、字节/百分比/吞吐进度条及失败提示，同时保持 `/logs/spx-ota-stage.txt` 与 `SPX-OTA-LAST.log` 无控制字符干扰
   - 支持 `WIPE_DATA=0`（默认保留 `userdata` 与触控校准）或 `WIPE_DATA=1`（全新安装：清空 `userdata`、`metadata`、`misc`）
 - `probe/ota/spx-ota-boot`：Android 启动后后台 root OTA 桥接守护进程：
   - 接管 `android.settings.SYSTEM_UPDATE_SETTINGS`，启用 `org.surface.advancedcontrol/.SystemUpdateActivity` 并停用冲突更新页
