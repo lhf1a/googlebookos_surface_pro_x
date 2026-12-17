@@ -494,10 +494,14 @@ class SpxSuperDeltaTests(unittest.TestCase):
         chain = tmo.load_chain()
         self.assertEqual(chain['board'], 'mica')
         self.assertEqual(chain['base']['build'], '16471258')
-        self.assertEqual(chain['hops'][-1]['to_build'], '16833189')
-        self.assertEqual(chain['hops'][-1]['to_build_id'], 'CL3B.260622.286.R2')
+        self.assertEqual(chain['hops'][-1]['to_build'], '17068098')
+        self.assertEqual(chain['hops'][-1]['to_build_id'], 'CL3B.260622.301.R2')
+        self.assertEqual(chain['hops'][-1]['name'], 'hop3_16833189_to_17068098')
+        self.assertEqual(chain['hops'][-1]['otachecker_id'], 3037)
+        self.assertEqual(chain['hops'][-1]['security_patch'], '2026-12-01')
         self.assertEqual(chain['hops'][0]['from_build'], chain['base']['build'])
-        self.assertEqual(chain['hops'][1]['from_build'], chain['hops'][0]['to_build'])
+        for prev, nxt in zip(chain['hops'], chain['hops'][1:]):
+            self.assertEqual(nxt['from_build'], prev['to_build'])
         for part in chain['dynamic_partitions']:
             self.assertEqual(len(chain['base']['partitions'][part]['sha256']), 64)
             for hop in chain['hops']:
@@ -507,10 +511,11 @@ class SpxSuperDeltaTests(unittest.TestCase):
             {'id': 2851, 'fingerprint': 'Dell/mica/mica:17/CL3B.260622.273.R1/16471258:user/release-keys', 'size': 37946755, 'incremental': True},
             {'id': 2850, 'fingerprint': 'Dell/mica/mica:17/CL3B.260622.276.R2/16560795:user/release-keys', 'size': 37231030, 'incremental': True},
             {'id': 2927, 'fingerprint': 'Dell/mica/mica:17/CL3B.260622.276.R5/16693588:user/release-keys', 'size': 180866017, 'incremental': True},
-            {'id': 3100, 'fingerprint': 'Dell/mica/mica:17/CL3B.260622.286.R2/16833189:user/release-keys', 'size': 99000000, 'incremental': True},
+            {'id': 3037, 'fingerprint': 'Dell/mica/mica:17/CL3B.260622.301.R2/17068098:user/release-keys', 'size': 111772563, 'incremental': True},
+            {'id': 4100, 'fingerprint': 'Dell/mica/mica:17/CL3B.260623.010.R1/17150000:user/release-keys', 'size': 120000000, 'incremental': True},
         ]
         status = tmo.analyze_chain_status(chain, live_entries=mock_live)
-        self.assertEqual([r['id'] for r in status['new_untracked_otas']], [3100])
+        self.assertEqual([r['id'] for r in status['new_untracked_otas']], [4100])
 
 
 if __name__ == '__main__':

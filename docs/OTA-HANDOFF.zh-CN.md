@@ -29,8 +29,8 @@
 
 ### 1.3 构建与 OTA 打包集成
 - `scripts/build_ota_package.py`：支持 `--mode auto|delta|esp|full|super-delta`。全量构建自动生成 OTA 包；`super` 未变化时仅打包变更的 ESP 文件与清单；使用 `--mode super-delta` 时生成按 6 个 `_a` 分区切片的 `SPXDLT01` 块增量包（`ota-super-delta.tsv` + `payload/super-delta/*.spxdlt`），一套包同时兼容存量 5 分区（`3,481 MiB`）、新 5 分区（`>= 4,096 MiB`）与 39 分区布局。
-- `scripts/track_mica_ota.py` & `scripts/prepare_mica_ota_base.py` & `configs/mica-ota-chain.json`：追踪官方 `mica` OTA 链（当前锁定 `16471258/273.R1 → 16693588/276.R5 → 16833189/286.R2`），离线还原并校验原版 6 分区、裁剪 Dell 专属 `/vendor/etc/recovery/ota_recovery.img`（119.42 MiB）使 `286.R2` 紧缩 `super` 为 `3,460 MiB <= 3,481 MiB`，并导出 `desktop-services.jar`、`services.jar` 与 `vendor_build.prop` 供 `scripts/build.py full-image --mica-ota-base <dir>` 使用。
-- `scripts/full_image.py` & `scripts/build-lts.py`：`build.py full-image` 默认生成 `ota/` 产物，传入 `--mica-ota-base <dir>` 时自动重打 `286.R2` JAR/属性补丁、为新镜像预留 `4,096 MiB` `super`（同时保持 `/etc/sq2-ssd-partitions` 下界为实际紧缩大小 `3,460 MiB`）并生成 `super-delta` 增量 OTA 包；也可单独执行 `python3 scripts/build.py ota --mode super-delta ...`。
+- `scripts/track_mica_ota.py` & `scripts/prepare_mica_ota_base.py` & `configs/mica-ota-chain.json`：追踪官方 `mica` OTA 链（当前锁定 `16471258/273.R1 → 16693588/276.R5 → 16833189/286.R2 → 17068098/301.R2`），离线还原并校验原版 6 分区、裁剪 Dell 专属 `/vendor/etc/recovery/ota_recovery.img`（`301.R2` 为 119.7 MiB）使 `301.R2` 紧缩 `super` 为 `3,462 MiB <= 3,481 MiB`，并导出 `desktop-services.jar`、`services.jar` 与 `vendor_build.prop` 供 `scripts/build.py full-image --mica-ota-base <dir>` 使用。
+- `scripts/full_image.py` & `scripts/build-lts.py`：`build.py full-image` 默认生成 `ota/` 产物，传入 `--mica-ota-base <dir>` 时自动重打锁定目标（`301.R2`）JAR/属性补丁、为新镜像预留 `4,096 MiB` `super`（同时保持 `/etc/sq2-ssd-partitions` 下界为实际紧缩大小 `3,462 MiB`）并生成 `super-delta` 增量 OTA 包；也可单独执行 `python3 scripts/build.py ota --mode super-delta ...`。
 
 ### 1.4 PC 端 Root ADB 一键升级脚本
 - Windows PowerShell：`tools/Upgrade-GooglebookViaAdb.ps1` + 启动器 `tools/Upgrade-GooglebookViaAdb.cmd`

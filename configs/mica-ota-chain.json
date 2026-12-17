@@ -138,6 +138,47 @@
           "sha256": "4f797201c8e6f1800ea4a8856675f105dee04746bdafcb8c62ac844b97b3edcf"
         }
       }
+    },
+    {
+      "name": "hop3_16833189_to_17068098",
+      "otachecker_id": 3037,
+      "from_build": "16833189",
+      "to_build": "17068098",
+      "to_build_id": "CL3B.260622.301.R2",
+      "to_fingerprint": "Dell/mica/mica:17/CL3B.260622.301.R2/17068098:user/release-keys",
+      "security_patch": "2026-12-01",
+      "timestamp": 1796060491,
+      "url": "https://ota.googlezip.net/packages/ota-api/package/5237ae08ef80b6f23f0192d4947abf82f9b20002.zip",
+      "zip_bytes": 111772563,
+      "zip_sha256": "38a0fd7467a1c1e8d0f92ebf8c60921b6d4d7c86fe0c4a5b38783272e47168d6",
+      "payload_offset": 5199,
+      "payload_bytes": 111764521,
+      "partitions": {
+        "system": {
+          "bytes": 1083052032,
+          "sha256": "45bb2b5c2ead589fac07138f92d8701d7ba5ed8698bd820f67134df36e195227"
+        },
+        "vendor": {
+          "bytes": 502714368,
+          "sha256": "dd2f25a1a34b757dffffe581b57f1aa55d1d31ea26bdf550ad43e971d15c5204"
+        },
+        "product": {
+          "bytes": 1974071296,
+          "sha256": "a1efeea0e28c44385f43c41c614198f7ffbb0a33032adf52b493eec91374d7de"
+        },
+        "system_ext": {
+          "bytes": 182935552,
+          "sha256": "40088b91986f6cb2774113d2fadd32dfbf0e282ece368be18483b541624ab486"
+        },
+        "system_dlkm": {
+          "bytes": 8482816,
+          "sha256": "916b4b11972e5e881dc60ce64739d3267b8e85ea151a37ce61c06d92ee84b18d"
+        },
+        "vendor_dlkm": {
+          "bytes": 16744448,
+          "sha256": "bd771b15e54392620ea711d72b2c939a26f7927333c33076b4f840d625c788fd"
+        }
+      }
     }
   ],
   "vendor_trim_policy": {

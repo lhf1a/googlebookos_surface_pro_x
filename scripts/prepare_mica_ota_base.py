@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducibly prepare upgraded mica (e.g., 286.R2) dynamic partitions & Android inputs.
+"""Reproducibly prepare upgraded mica (e.g., 301.R2) dynamic partitions & Android inputs.
 
 Pipeline:
 1. Extract & SHA-256-verify the 6 base (16471258) _a EROFS slices from template.img
@@ -14,7 +14,7 @@ Pipeline:
 5. Trim Dell-only vendor payloads (etc/recovery/ota_recovery.img) via deterministic
    EROFS repacking (--tar=f) that preserves exact stock uid/gid/mode/symlinks and
    SELinux vendor_file_contexts without requiring root.
-6. Export target 286.R2 desktop-services.jar, services.jar, and vendor/build.prop
+6. Export target desktop-services.jar, services.jar, and vendor/build.prop
    for full_image.py runtime adaptation.
 """
 import argparse
