@@ -1,6 +1,7 @@
 """Sensor integration exercises the real full-image archive encoder."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -42,8 +43,18 @@ class SensorAssembly(unittest.TestCase):
             self.assertLess(result['init'].index(sensors.STAGE),result['init'].index(sensors.STAGE_HOOK))
             self.assertIn(b'config.override_forced_orient=true',result['bin/spx-sensors-stage'])
             self.assertNotIn(b'settings put',result['bin/spx-sensors-stage'])
+            self.assertEqual(result['bin/spx-sensors-boot'],(ROOT/'probe/sensors/spx-sensors-boot').read_bytes())
+            self.assertEqual(result['bin/spx-sensors-stage'],(ROOT/'probe/sensors/spx-sensors-stage').read_bytes())
             before=dict(result);sensors.install(records,result,files,image.new_record);self.assertEqual(before,result)
             self.assertFalse(any('subhal-test' in name or 'ssc-debug' in name for name in result))
+    def test_rpcd_shutdown_watcher(self):
+        for name in ('spx-sensors-boot','spx-sensors-stage'):
+            path=ROOT/'probe/sensors'/name
+            text=path.read_text()
+            self.assertIn('/newroot/system/bin/getprop sys.powerctl',text)
+            self.assertIn('spx-sensor-rpcd',text)
+            subprocess.run(['sh','-n',str(path)],check=True)
+
     def test_fresh_kernel_build_replaces_all_three_modules(self):
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory);files={n:b'old' for n in sensors.FILES};commands=[]

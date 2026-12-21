@@ -337,6 +337,9 @@ class ISensorsSubHal {
             patched = (subhal_source
                        .replace('"/sys/class/remoteproc"', f'"{sysfs_root}/remoteproc"')
                        .replace('"/sys/bus/iio/devices"', f'"{sysfs_root}/iio"')
+                       .replace('kSscStreamStallNs=8000000000LL',
+                                'kSscStreamStallNs=200000000LL')
+                       .replace(':1000000000LL;', ':100000000LL;')
                        .replace('extern "C" ISensorsSubHal* sensorsHalGetSubHal_2_1',
                                 'static ISensorsSubHal* unused_get_subhal'))
             (root/"subhal_under_test.hpp").write_text(patched)
@@ -346,6 +349,7 @@ class ISensorsSubHal {
 #include <cassert>
 #include <chrono>
 #include <map>
+#include <set>
 #include <thread>
 
 namespace mock_ssc {
@@ -361,6 +365,7 @@ std::map<std::string, int> disableDelayMs;
 std::map<std::string, uint32_t> lastBatchUs;
 std::map<std::string, int> flushCounts;
 std::map<std::string, int> samplesPerBatch;
+std::set<std::string> silent;
 std::atomic<bool> inDisable{false};
 }
 
@@ -411,7 +416,7 @@ bool SscSensor::open(int) {
   }
   return ok;
 }
-bool SscSensor::configure(float hz, uint32_t batchPeriodUs) {
+bool SscSensor::configure(float hz, uint32_t batchPeriodUs, int) {
   if (fd < 0 || hz <= 0.f) return false;
   {
     std::lock_guard lk(mock_ssc::mu);
@@ -441,6 +446,7 @@ int SscSensor::readBatch(std::vector<SscSample>& out, int, int) {
   if (fd < 0) return -1;
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   std::lock_guard lk(mock_ssc::mu);
+  if (mock_ssc::silent.count(type)) return 0;
   int n = mock_ssc::samplesPerBatch[type];
   if (n <= 0) n = 1;
   int64_t baseTs = bootTime();
@@ -692,6 +698,50 @@ int main() {
       assert(cb.flushes[1] == 1);
     }
     assert(hal.activate(1, false) == v1::Result::OK);
+  }
+  // Case 6: a silently dropped stream (readBatch keeps timing out) is
+  // rebuilt by the worker (close + reopen + reconfigure) instead of
+  // waiting forever, and events resume once SLPI streams again.
+  {
+    std::ofstream st(""" + json.dumps(str(rproc/"state")) + r""");
+    st << "attached\n";
+  }
+  {
+    std::lock_guard lk(mock_ssc::mu);
+    mock_ssc::probeResults = {{"gyro", spx::SscProbeResult::Found}, {"mag", spx::SscProbeResult::Found}};
+    mock_ssc::openOk = {{"accel", true}, {"gyro", true}, {"mag", true}};
+    mock_ssc::openCounts.clear();
+    mock_ssc::closeCounts.clear();
+    mock_ssc::quiesceCloseCounts.clear();
+    mock_ssc::disableCounts.clear();
+    mock_ssc::samplesPerBatch.clear();
+    mock_ssc::silent = {{"accel"}};
+  }
+  {
+    SurfaceSensors hal;
+    TestCallback cb;
+    assert(hal.initialize(&cb) == v1::Result::OK);
+    assert(hal.batch(1, 40000000, 0) == v1::Result::OK);
+    assert(hal.activate(1, true) == v1::Result::OK);
+    // Stall threshold patched to 200 ms and the reconnect wait to 100 ms:
+    // the worker must rebuild the silent stream repeatedly.
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    {
+      std::lock_guard lk(mock_ssc::mu);
+      assert(mock_ssc::openCounts["accel"] >= 2);
+      assert(mock_ssc::closeCounts["accel"] >= 2);
+    }
+    {
+      std::lock_guard lk(mock_ssc::mu);
+      mock_ssc::silent.clear();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    {
+      std::lock_guard lk(cb.mu);
+      assert(cb.counts[1] > 0);
+    }
+    assert(hal.activate(1, false) == v1::Result::OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   return 0;
 }

@@ -19,6 +19,24 @@ if [ -r "$slpi/compatible" ] && grep -q 'qcom,sc8180x-slpi-pas' "$slpi/compatibl
     done
     if [ -c /dev/fastrpc-sdsp ] && [ -x /bin/spx-sensor-rpcd ] && mkdir /run/spx-sensor-rpcd.lock 2>/dev/null; then
         [ -L /etc/spx-sensors/rpc-root/socinfo ] || ln -s /sys/devices/soc0 /etc/spx-sensors/rpc-root/socinfo 2>/dev/null || true
-        /bin/spx-sensor-rpcd -s -f /dev/fastrpc-sdsp -R /etc/spx-sensors/rpc-root </dev/null >/logs/sensors-rpc.txt 2>&1 &
+        # Stop the RPC daemon with the system. After Android init kills the
+        # sensor services this daemon is the only remaining SLPI client; with a
+        # hung SLPI it would otherwise keep retrying FastRPC invokes (10 s GLINK
+        # intent timeouts each) and stall shutdown until the reboot monitor
+        # forces one. sys.powerctl is set before the service kill storm begins.
+        (
+            /bin/spx-sensor-rpcd -s -f /dev/fastrpc-sdsp -R /etc/spx-sensors/rpc-root </dev/null >/logs/sensors-rpc.txt 2>&1 &
+            rpcd=$!
+            while kill -0 "$rpcd" 2>/dev/null; do
+                case " $(/newroot/system/bin/getprop sys.powerctl 2>/dev/null) " in
+                    *shutdown*|*reboot*) break;;
+                esac
+                sleep 1
+            done
+            kill "$rpcd" 2>/dev/null || true
+            for _ in 1 2 3 4 5; do kill -0 "$rpcd" 2>/dev/null || break; sleep 1; done
+            kill -9 "$rpcd" 2>/dev/null || true
+            wait "$rpcd" 2>/dev/null || true
+        ) >/dev/null 2>&1 &
     fi
 fi

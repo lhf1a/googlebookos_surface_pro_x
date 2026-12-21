@@ -20,7 +20,7 @@ class SscSensor {
   bool open(int timeoutMs = 1500);
   SscProbeResult probe(int timeoutMs = 250);
   bool rate(float hz);
-  bool configure(float hz, uint32_t batchPeriodUs = 0);
+  bool configure(float hz, uint32_t batchPeriodUs = 0, int ackTimeoutMs = 500);
   bool flush();
   int read(SscSample& sample, int timeoutMs);
   int readBatch(std::vector<SscSample>& out, int timeoutMs, int wakeFd = -1);
@@ -42,6 +42,10 @@ class SscSensor {
   void drain(int quietMs = 0);
   bool send(uint32_t id, const std::vector<uint8_t>& data, uint8_t deliveryType, uint32_t batchPeriodUs = 0);
   bool receive(std::vector<uint8_t>& packet, int timeoutMs, int wakeFd = -1);
+  // Shared QMI ACK handshake used by configure()/disable(): blocks until the
+  // response matching txn arrives, the socket is lost, or timeoutMs elapses.
+  bool waitQmiAck(uint16_t txn, int timeoutMs);
+  static bool receiveForAck(void* self, std::vector<uint8_t>& packet, int waitMs);
 };
 class SscAccel : public SscSensor {
  public:

@@ -65,6 +65,26 @@ Bytes makeSampleEvent(std::array<float, 3> xyz, uint64_t ticks, uint64_t accurac
   append(ev, blob(3, sample));
   return ev;
 }
+struct AckTestSource {
+  std::vector<Bytes> packets;
+  size_t pos = 0;
+  int* fd = nullptr;
+  bool kill = false;
+};
+
+bool ackTestReceive(void* context, Bytes& packet, int) {
+  auto& source = *static_cast<AckTestSource*>(context);
+  if (source.kill && source.fd) {
+    *source.fd = -1;
+    source.kill = false;
+    return false;
+  }
+  if (source.pos < source.packets.size()) {
+    packet = source.packets[source.pos++];
+    return true;
+  }
+  return false;
+}
 }  // namespace
 
 int main() {
@@ -281,5 +301,31 @@ int main() {
   SscSensor empty("");
   assert(gyro.dataType() == "gyro" && mag.dataType() == "mag");
   assert(!empty.open(10) && empty.probe(10) == SscProbeResult::Unavailable);
+  // 10. Shared QMI ACK handshake (configure/disable): a matching ACK wins
+  //     after unrelated packets; a wrong-txn response, socket loss, and a
+  //     silent peer all end the wait; an unopened sensor cannot act.
+  {
+    int fd = 1;
+    AckTestSource source{{}, 0, &fd, false};
+    const Bytes ack{2, 5, 0, 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0};
+    const Bytes wrongTxn{2, 6, 0, 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0};
+    const Bytes unrelated =
+        wrapQmiIndication(accelUid, {makeSampleEvent({1.f, 2.f, 3.f}, 19200000ULL, 3, false)});
+    assert(!isQmiClientResponse(unrelated, 5));
+    source.packets = {unrelated, ack};
+    assert(awaitQmiAck(fd, 5, 1000, ackTestReceive, &source));
+    source = AckTestSource{{wrongTxn}, 0, &fd, false};
+    assert(!awaitQmiAck(fd, 5, 60, ackTestReceive, &source));
+    source = AckTestSource{{ack}, 0, &fd, false};
+    source.kill = true;
+    assert(!awaitQmiAck(fd, 5, 1000, ackTestReceive, &source));
+    assert(fd == -1);
+    source = AckTestSource{{}, 0, &fd, false};
+    fd = 1;
+    assert(!awaitQmiAck(fd, 5, 60, ackTestReceive, &source));
+    SscSensor unopened("accel");
+    assert(!unopened.configure(26.f, 0, 50));
+    assert(!unopened.disable(10));
+  }
   return 0;
 }

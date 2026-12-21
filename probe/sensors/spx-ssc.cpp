@@ -162,6 +162,19 @@ static bool parseSamplePacket(const Bytes& packet,const Bytes& expectedUid,std::
  return out.size()>before;
 }
 static int64_t now(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
+// Shared QMI ACK handshake for configure()/disable(): consumes unrelated
+// packets until the response matching txn arrives, the socket is lost
+// (fd<0), or timeoutMs elapses. Returns true only on the matching ACK.
+static bool awaitQmiAck(int& fd,uint16_t txn,int timeoutMs,bool (*receiveFn)(void*,Bytes&,int),void* context){
+ Bytes packet;
+ int64_t deadline=now()+int64_t(std::max(1,timeoutMs))*1000000;
+ while(now()<deadline&&fd>=0){
+  int waitMs=int(std::min<int64_t>(50,std::max<int64_t>(1,(deadline-now()+999999)/1000000)));
+  if(!receiveFn(context,packet,waitMs))continue;
+  if(isQmiClientResponse(packet,txn))return true;
+ }
+ return false;
+}
 SscSensor::SscSensor(std::string dataType):type(std::move(dataType)){}
 bool SscSensor::isOpen() const{return fd>=0&&!uid.empty();}
 void SscSensor::closeRaw(){
@@ -192,12 +205,7 @@ bool SscSensor::disable(int timeoutMs){
  if(fd<0||uid.empty()){streaming=false;pending.clear();timeSet=false;return false;}
  uint16_t txn=transaction+1;
  if(!send(kSscMsgClientDisableReq,{},kSscDeliveryWakeup)){closeRaw();return false;}
- Bytes packet;bool acked=false;int64_t deadline=now()+int64_t(std::max(1,timeoutMs))*1000000;
- while(now()<deadline&&fd>=0){
-  int waitMs=int(std::min<int64_t>(50,std::max<int64_t>(1,(deadline-now()+999999)/1000000)));
-  if(!receive(packet,waitMs))continue;
-  if(isQmiClientResponse(packet,txn)){acked=true;break;}
- }
+ bool acked=waitQmiAck(txn,timeoutMs);
  streaming=false;pending.clear();timeSet=false;
  if(acked&&fd>=0){drain(15);return fd>=0&&!uid.empty();}
  closeRaw();return false;
@@ -207,6 +215,12 @@ void SscSensor::close(bool quiesce){
  if(quiesce&&fd>=0&&streaming&&!uid.empty())disable(250);
  if(fd>=0)drain(0);
  closeRaw();
+}
+bool SscSensor::waitQmiAck(uint16_t txn,int timeoutMs){
+ return awaitQmiAck(fd,txn,timeoutMs,&SscSensor::receiveForAck,this);
+}
+bool SscSensor::receiveForAck(void* self,std::vector<uint8_t>& packet,int waitMs){
+ return static_cast<SscSensor*>(self)->receive(packet,waitMs,-1);
 }
 bool SscSensor::receive(Bytes& b,int timeoutMs,int wakeFd){
  if(fd<0)return false;
@@ -277,10 +291,16 @@ SscProbeResult SscSensor::openInternal(int timeoutMs){
 }
 bool SscSensor::open(int timeoutMs){return openInternal(timeoutMs)==SscProbeResult::Found;}
 SscProbeResult SscSensor::probe(int timeoutMs){SscProbeResult r=openInternal(timeoutMs);close();return r;}
-bool SscSensor::configure(float hz,uint32_t batchPeriodUs){
+bool SscSensor::configure(float hz,uint32_t batchPeriodUs,int ackTimeoutMs){
  Bytes payload;
  if(fd<0||!buildRatePayload(hz,payload))return false;
+ // SLPI can silently drop a config after screen-off/suspend; without the
+ // QMI ACK the worker would believe the stream is up and wait on an empty
+ // socket forever. A missing ACK is reported as failure so the caller
+ // rebuilds the connection instead.
+ uint16_t txn=transaction+1;
  if(!send(kSscMsgStdSensorConfig,payload,kSscDeliveryNoWakeup,batchPeriodUs))return false;
+ if(!waitQmiAck(txn,ackTimeoutMs))return false;
  streaming=true;return true;
 }
 bool SscSensor::rate(float hz){return configure(hz,0);}

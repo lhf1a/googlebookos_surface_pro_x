@@ -47,6 +47,8 @@ python3 scripts/build-spx-sensor-bundle.py \
   - `SscSensor::disable(250)` 发送 `kSscMsgClientDisableReq (10)`，等待匹配的 QMI 应答（`ctl_flag=2, msg_id=0x20, txn`）并执行 `drain(15)` 后再关闭。
   - `disable()` 成功后复用已打开的 QRTR socket 与已解析 SUID，仅在显式关闭、`DISABLE_REQ` 失败或收到 `QRTR_TYPE_BYE` / `QRTR_TYPE_DEL_SERVER` 时释放句柄。
   - `SscSensor::rate()` 对连续流下发 `kSscDeliveryNoWakeup (1)`；`SurfaceSensors::work()` 在阻塞调用 `disable()`/`close()` 前解锁 `mutex`，并通过 `slpiAlive()` 检查 `/sys/class/remoteproc/<slpi>/state`（`attached` 或 `running`）再执行 `sendto()`。
+- **SSC 流自愈（issue #9）**：`SscSensor::configure()` 现在等待传感器配置请求的 QMI ACK（与 `disable()` 共用 `waitQmiAck()` 握手），被 SLPI 静默丢弃的配置会返回失败，而不是让 worker 对着空 socket 空等。每个传感器 worker 记录最近一次收到样本的时间；已确认（ACK）的流 连续 8 秒（高于 5 秒硬件批处理上限加轮询余量）无数据时即被拆除并按 `disable -> open -> configure` 重建，熄屏/休眠断流后无需重启即可恢复，自动旋转随之恢复。
+- **RPC 守护进程关机监督（issue #7）**：`spx-sensor-rpcd` 改为由监督器拉起（`probe/sensors/spx-sensors-boot`、`spx-sensors-stage`），`sys.powerctl` 出现 `shutdown`/`reboot` 时立即停止它。Android init 杀掉传感器服务后它是唯一残留的 SLPI 客户端；SLPI 挂死时它会不断重试 FastRPC invoke（每次在 GLINK RX-intent 等待上停顿 10 秒），把关机拖到 Android 重启监视器强制重启。
 
 ## 验证
 

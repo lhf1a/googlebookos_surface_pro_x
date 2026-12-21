@@ -44,6 +44,11 @@ static uint32_t computeSscBatchUs(int64_t periodNs,int64_t latencyNs,float minHz
  }
  return uint32_t(std::min<uint64_t>(std::max(latUs,rateBatchUs),5000000ULL));
 }
+// Longest legitimate silence of a healthy SSC stream: the 5 s hardware
+// batch cap plus poll slack. Beyond this the stream has silently dropped
+// (e.g. SLPI stopped streaming after screen-off/suspend) and the worker
+// must rebuild it instead of waiting on an empty socket forever.
+static constexpr int64_t kSscStreamStallNs=8000000000LL;
 static bool isLightSteady(float prevLux,float curLux){
  if(!std::isfinite(prevLux)||!std::isfinite(curLux))return false;
  float tol=std::max(1.0f,std::fabs(prevLux)*0.05f);
@@ -129,7 +134,7 @@ class SurfaceSensors final:public ISensorsSubHal {
   const SscConfig& cfg=sscConfig(index);
   spx::SscSensor ssc(cfg.dataType);
   bool connected=false,activeStream=false;
-  int64_t configuredPeriod=0,lastSent=0;
+  int64_t configuredPeriod=0,lastSent=0,lastSampleNs=0;
   uint32_t configuredBatchUs=UINT32_MAX;
   float lastLight=NAN;
   int lightSteadyCount=0;
@@ -144,7 +149,7 @@ class SurfaceSensors final:public ISensorsSubHal {
     std::unique_lock lock(mutex);
     if(quitting)break;
     if(!state[index].enabled){
-     lastLight=NAN;lightSteadyCount=0;lastSent=0;configuredPeriod=0;configuredBatchUs=UINT32_MAX;
+     lastLight=NAN;lightSteadyCount=0;lastSent=0;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;
      if(!isLight&&activeStream){
       lock.unlock();
       if(slpiAlive())connected=ssc.disable(250);
@@ -159,7 +164,7 @@ class SurfaceSensors final:public ISensorsSubHal {
     }
     if(generation!=state[index].generation){
      generation=state[index].generation;configuredPeriod=0;configuredBatchUs=UINT32_MAX;
-     lastLight=NAN;lightSteadyCount=0;lastSent=0;
+     lastLight=NAN;lightSteadyCount=0;lastSent=0;lastSampleNs=0;
      if(!isLight&&activeStream){
       lock.unlock();
       if(slpiAlive())connected=ssc.disable(250);
@@ -188,9 +193,9 @@ class SurfaceSensors final:public ISensorsSubHal {
      uint32_t wantBatchUs=computeSscBatchUs(period,latency,cfg.minHz);
      if(connected&&(configuredPeriod!=period||configuredBatchUs!=wantBatchUs)){
       if(ssc.configure(std::clamp(1e9f/period,cfg.minHz,cfg.maxHz),wantBatchUs)){
-       configuredPeriod=period;configuredBatchUs=wantBatchUs;activeStream=true;
+       configuredPeriod=period;configuredBatchUs=wantBatchUs;activeStream=true;lastSampleNs=bootTime();
       }else{
-       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;
+       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;
       }
      }
      if(connected&&pendingFlushes>0&&configuredBatchUs>0){
@@ -200,8 +205,9 @@ class SurfaceSensors final:public ISensorsSubHal {
       int waitMs=configuredBatchUs>0?std::min<int>(int(configuredBatchUs/1000)+500,5000):2000;
       if(pendingFlushes>0)waitMs=50;
       int result=ssc.readBatch(batchSamples,waitMs,wakeFd[index]);
-      if(result<0){ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;}
+      if(result<0){ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;}
       if(result>0){
+       lastSampleNs=bootTime();
        for(const auto& sample:batchSamples){
         if(!lastSent||sample.timestamp-lastSent>=period-1000000){
          v2::Event event{};
@@ -212,6 +218,11 @@ class SurfaceSensors final:public ISensorsSubHal {
          lastSent=sample.timestamp;
         }
        }
+      }else if(result==0&&activeStream&&lastSampleNs>0&&bootTime()-lastSampleNs>kSscStreamStallNs){
+       // SLPI silently dropped the stream (screen-off/suspend): tear it
+       // down and let the next iteration rebuild it with an ACK-verified
+       // configure instead of waiting on an empty socket forever.
+       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;
       }
      }
     }
