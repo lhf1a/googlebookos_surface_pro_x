@@ -51,6 +51,10 @@ class AssemblyChecksums(unittest.TestCase):
             def load(name, filename):
                 if filename=='build-touch-calibration.py':
                     return SimpleNamespace(build=lambda source: ({wizard:(0o100644,b'current source wizard')},{}))
+                if filename=='prepare-sq2-primary-audio.py':
+                    # The minimal fixture carries no audio HAL/apex bodies; the
+                    # baseline-survival contract is the renderer hash chain.
+                    return SimpleNamespace(install=lambda *_args:None)
                 return load_module(name, filename)
             with patch.object(m,'module',side_effect=load):
                 m.assemble_runtime(root, output, graphics=None)
@@ -112,7 +116,7 @@ class AssemblyChecksums(unittest.TestCase):
                 self.assertEqual(call.args[0].id,'payload')
         helper=(ROOT/'probe/test2/prepare-image-ssd').read_text()
         self.assertNotIn('sha256sum',helper)
-        self.assertIn('ambiguous-image-disk',helper)
+        self.assertIn('ambiguous-boot-source',helper)
         self.assertIn('missing-partition-',helper)
 
 

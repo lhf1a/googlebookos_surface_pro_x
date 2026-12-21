@@ -48,7 +48,12 @@ class DebugSSH(unittest.TestCase):
     def test_listener_before_network_without_boot_completed(self):
         result=self.run_helper('start')
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertTrue(self.calls.read_text().startswith('listen\nnetwork\n'))
+        # The backgrounded capture starter may reach $CALLS before or after
+        # the listener; the contract is listener-before-network, not prefix.
+        calls=self.calls.read_text()
+        self.assertIn('listen\n',calls)
+        self.assertIn('network\n',calls)
+        self.assertLess(calls.index('listen\n'),calls.index('network\n'))
         self.assertIn('SPX_EARLY_SSH_NETWORK_READY',result.stdout)
         self.assertNotIn('boot_completed',self.helper.read_text())
 
