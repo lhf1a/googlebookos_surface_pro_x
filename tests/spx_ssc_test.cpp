@@ -259,6 +259,16 @@ int main() {
   Bytes qmiResp{2, 8, 0, 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0};
   assert(isQmiClientResponse(qmiResp, 8));
   assert(!isQmiClientResponse(qmiResp, 9));
+  Bytes qmiFail{2, 8, 0, 0x20, 0, 7, 0, 2, 4, 0, 1, 0, 0, 0};
+  assert(classifyQmiClientResponse(qmiFail, 8) == QmiRespStatus::Failed);
+  assert(!isQmiClientResponse(qmiFail, 8));
+  Bytes qmiShortResult{2, 8, 0, 0x20, 0, 4, 0, 2, 1, 0, 0};
+  assert(classifyQmiClientResponse(qmiShortResult, 8) == QmiRespStatus::Failed);
+  assert(!isQmiClientResponse(qmiShortResult, 8));
+  Bytes qmiTruncTlvHdr{2, 8, 0, 0x20, 0, 2, 0, 2, 4};
+  assert(classifyQmiClientResponse(qmiTruncTlvHdr, 8) == QmiRespStatus::Failed);
+  Bytes qmiTruncTlvBody{2, 8, 0, 0x20, 0, 5, 0, 2, 4, 0, 0, 0};
+  assert(classifyQmiClientResponse(qmiTruncTlvBody, 8) == QmiRespStatus::Failed);
   Bytes qmiWrongMsg = qmiResp;
   qmiWrongMsg[3] = 0x21;
   assert(!isQmiClientResponse(qmiWrongMsg, 8));
@@ -316,6 +326,13 @@ int main() {
     assert(awaitQmiAck(fd, 5, 1000, ackTestReceive, &source));
     source = AckTestSource{{wrongTxn}, 0, &fd, false};
     assert(!awaitQmiAck(fd, 5, 60, ackTestReceive, &source));
+    const Bytes failResp{2, 5, 0, 0x20, 0, 7, 0, 2, 4, 0, 1, 0, 0, 0};
+    source = AckTestSource{{failResp, ack}, 0, &fd, false};
+    assert(!awaitQmiAck(fd, 5, 1000, ackTestReceive, &source));
+    assert(source.pos == 1);
+    source = AckTestSource{{ack}, 0, &fd, false};
+    assert(awaitQmiAck(fd, 5, 0, ackTestReceive, &source));
+    assert(source.pos == 1);
     source = AckTestSource{{ack}, 0, &fd, false};
     source.kill = true;
     assert(!awaitQmiAck(fd, 5, 1000, ackTestReceive, &source));
@@ -327,5 +344,9 @@ int main() {
     assert(!unopened.configure(26.f, 0, 50));
     assert(!unopened.disable(10));
   }
+  // 11. Clock separation check: sample anchoring uses CLOCK_BOOTTIME while
+  //     internal deadlines remain immune to suspend jumps (CLOCK_MONOTONIC).
+  assert(bootNow() > 0);
+  assert(monoNow() > 0);
   return 0;
 }

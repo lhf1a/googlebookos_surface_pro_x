@@ -352,6 +352,36 @@ read_policy_conf_default() {
     printf 'turnip'
 }
 
+migrate_chromium_gpu_cache_on_boot() {
+    _marker="$STORE/qcom_chromium_gpu_cache_v1"
+    [ -f "$_marker" ] && return 0
+    if [ -r "$CMDLINE" ] && grep -qw 'sq2.rescue=1' "$CMDLINE" 2>/dev/null; then
+        return 0
+    fi
+    [ "$(read_policy_conf_default)" = "qcom" ] || return 0
+    # Wait until CE storage under /data/user/0 is decrypted/readable before marking done.
+    _ce_ready=0
+    if [ -d "$DATA_ROOT/data/user/0/com.android.chrome/app_chrome" ] || \
+       [ -d "$DATA_ROOT/data/user/0/com.android.settings/files" ] || \
+       [ -d "$DATA_ROOT/data/user/0/com.android.settings/shared_prefs" ]; then
+        _ce_ready=1
+    fi
+    [ "$_ce_ready" = 1 ] || return 0
+    _removed=0
+    for _base in "$DATA_ROOT"/data/user/* "$DATA_ROOT"/data/data; do
+        [ -d "$_base" ] || continue
+        for _pkg_dir in "$_base"/com.android.chrome "$_base"/com.chrome.* "$_base"/org.chromium.* "$_base"/com.microsoft.emmx* "$_base"/com.brave.browser*; do
+            _cache_dir="$_pkg_dir/app_chrome/GPUPersistentCache"
+            if [ -d "$_cache_dir" ]; then
+                rm -rf "$_cache_dir" 2>/dev/null && _removed=$((_removed + 1)) || true
+            fi
+        done
+    done
+    mkdir -p "$STORE" 2>/dev/null || return 0
+    write_atomic_file "$_marker" 600 "removed=$_removed" 2>/dev/null || true
+    echo "SPX_AC_BOOT_CHROMIUM_GPU_CACHE_MIGRATED removed=$_removed"
+}
+
 # ---- Touch Calibration & Ghost-Touch Helpers ----
 
 TOUCH_DEVICE=""
@@ -2912,6 +2942,7 @@ restore_debug_settings_on_boot || true
 restore_hall_lid_on_boot || true
 restore_face_settings_on_boot || true
 restore_sim_slot_on_boot || true
+migrate_chromium_gpu_cache_on_boot || true
 
 active_user=""
 state_sent=0
@@ -2923,6 +2954,7 @@ while true; do
         user_check_ticks=0
         next_user="$(android cmd activity get-current-user 2>/dev/null | tr -d '\r\n' || true)"
         if validate_user "$next_user" && [ "$next_user" != "$active_user" ]; then
+            migrate_chromium_gpu_cache_on_boot || true
             active_user="$next_user"
             state_sent=0
         fi

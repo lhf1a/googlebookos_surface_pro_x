@@ -29,6 +29,7 @@
   <p>
     <a href="https://drive.google.com/drive/folders/1uVAA6UnydSyUHQAO8Y5rTm8SxZ62Zykr"><img src="https://img.shields.io/badge/Google_Drive-%E9%95%9C%E5%83%8F%E4%B8%8B%E8%BD%BD-4285F4?style=flat-square&logo=googledrive&logoColor=white" alt="Google Drive：镜像下载" /></a>
     <a href="https://pan.baidu.com/s/51GjLdmTGir0PelomZvboYw"><img src="https://img.shields.io/badge/%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98-%E9%95%9C%E5%83%8F%E4%B8%8B%E8%BD%BD-06A7FF?style=flat-square&logo=baidu&logoColor=white" alt="百度网盘：镜像下载" /></a>
+    <a href="https://t.me/spx_porting"><img src="https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram：spx_porting" /></a>
   </p>
 </div>
 
@@ -49,6 +50,7 @@
 - **更新日志**：[docs/RELEASE-NOTES.zh-CN.md](docs/RELEASE-NOTES.zh-CN.md) · [GitHub Releases](https://github.com/lhf1a/googlebookos_surface_pro_x/releases)
 - **Google Drive**：[surface_pro_x_gbos_images](https://drive.google.com/drive/folders/1uVAA6UnydSyUHQAO8Y5rTm8SxZ62Zykr)
 - **百度网盘**：https://pan.baidu.com/s/51GjLdmTGir0PelomZvboYw
+- **Telegram 交流群**：https://t.me/spx_porting
 
 ```mermaid
 flowchart LR

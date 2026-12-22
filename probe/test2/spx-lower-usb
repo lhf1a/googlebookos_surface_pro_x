@@ -153,6 +153,19 @@ print_status() {
  for p in "$sysfs"/class/udc/*/state; do [ ! -f "$p" ] || cat "$p"; done
 }
 
+ensure_adb_serial() {
+ sn_node=$g/strings/0x409/serialnumber
+ [ -w "$sn_node" ] || return 0
+ cur_sn=$(cat "$sn_node" 2>/dev/null | tr -d '\r\n ' || true)
+ case "$cur_sn" in
+  ''|1234567)
+   dev_code=$(get ro.product.device 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
+   [ -n "$dev_code" ] || dev_code=poipu
+   printf '%s\n' "$dev_code" > "$sn_node" 2>/dev/null || true
+   ;;
+ esac
+}
+
 apply_adb() {
  if is_boot_storage_locked; then
   echo 'Lower port hosts boot storage' >&2
@@ -162,7 +175,8 @@ apply_adb() {
  cur_role=$(cat "$role")
  cur_state=$(get sys.usb.state)
  cur_udc=$(cat "$g/UDC" 2>/dev/null || true)
- if [ "$cur_role" = device ] && [ "$cur_state" = adb ] && [ "$cur_udc" = a600000.usb ]; then
+ cur_sn=$(cat "$g/strings/0x409/serialnumber" 2>/dev/null | tr -d '\r\n ' || true)
+ if [ "$cur_role" = device ] && [ "$cur_state" = adb ] && [ "$cur_udc" = a600000.usb ] && [ "$cur_sn" != 1234567 ]; then
   return 0
  fi
  # Do not steal an active DP connection or mounted USB storage. Caller disconnects first.
@@ -191,6 +205,7 @@ apply_adb() {
  test "$(get init.svc.vendor.usb-hal)" != running
  test -d "$g/functions/ffs.adb"
  if [ -n "$(cat "$g/UDC")" ]; then echo '' > "$g/UDC"; fi
+ ensure_adb_serial
  # Remove configuration links, never function instances owned by Android init.
  for p in "$g/configs/b.1/"*; do [ ! -L "$p" ] || rm "$p"; done
  setprop sys.usb.configfs 1

@@ -1,0 +1,53 @@
+--- a/drivers/remoteproc/remoteproc_core.c
++++ b/drivers/remoteproc/remoteproc_core.c
+@@ -1894,6 +1894,11 @@
+ 	dev_err(dev, "handling crash #%u in %s\n", ++rproc->crash_cnt,
+ 		rproc->name);
+ 
++	if (rproc->recovery_disabled && rproc->sysfs_read_only) {
++		rproc_stop_subdevices(rproc, true);
++		rproc_unprepare_subdevices(rproc);
++	}
++
+ 	mutex_unlock(&rproc->lock);
+ 
+ 	if (!rproc->recovery_disabled)
+@@ -2017,6 +2022,16 @@
+ 	/* if the remote proc is still needed, bail out */
+ 	if (!atomic_dec_and_test(&rproc->power))
+ 		goto out;
++
++	if (crashed && rproc->recovery_disabled && rproc->sysfs_read_only) {
++		rproc_resource_cleanup(rproc);
++		rproc_unprepare_device(rproc);
++		rproc_disable_iommu(rproc);
++		kfree(rproc->cached_table);
++		rproc->cached_table = NULL;
++		rproc->table_ptr = NULL;
++		goto out;
++	}
+ 
+ 	ret = rproc_stop(rproc, crashed);
+ 	if (ret) {
+--- a/drivers/remoteproc/qcom_common.c
++++ b/drivers/remoteproc/qcom_common.c
+@@ -215,6 +215,9 @@
+ {
+ 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+ 
++	if (!glink->edge)
++		return;
++
+ 	qcom_glink_smem_unregister(glink->edge);
+ 	glink->edge = NULL;
+ }
+@@ -328,6 +331,9 @@
+ {
+ 	struct qcom_rproc_subdev *smd = to_smd_subdev(subdev);
+ 
++	if (!smd->edge)
++		return;
++
+ 	qcom_smd_unregister_edge(smd->edge);
+ 	smd->edge = NULL;
+ }

@@ -838,11 +838,12 @@ class S2IdleHygieneTests(unittest.TestCase):
             # Synthetic Android gadget + props wrapper
             gadget = root / 'config/usb_gadget/g1'
             _write(gadget / 'UDC', '')
+            serial_node = _write(gadget / 'strings/0x409/serialnumber', '1234567\n')
             (gadget / 'functions/ffs.adb').mkdir(parents=True)
             (gadget / 'configs/b.1').mkdir(parents=True)
             vintf = _write(root / 'vendor/etc/vintf/manifest/android.hardware.usb-service.qti.xml', '<manifest version="9.0" type="device"/>\n')
             props_file = td_p / 'props.txt'
-            props_file.write_text('sys.usb.config=none\nsys.usb.state=none\nro.adb.secure=1\ninit.svc.vendor.usb-hal=stopped\n')
+            props_file.write_text('sys.usb.config=none\nsys.usb.state=none\nro.adb.secure=1\nro.product.device=poipu\ninit.svc.vendor.usb-hal=stopped\n')
             calls_log = td_p / 'android-calls.log'
             wrapper = _write(td_p / 'mock-android', textwrap.dedent(f"""\
                 #!/usr/bin/env python3
@@ -893,6 +894,7 @@ class S2IdleHygieneTests(unittest.TestCase):
                 self.assertEqual(role.read_text().strip(), 'device')
                 self.assertEqual(auto_dp.read_text().strip(), '1')
                 self.assertEqual((gadget / 'UDC').read_text().strip(), 'a600000.usb')
+                self.assertEqual(serial_node.read_text().strip(), 'poipu')
                 self.assertTrue(pidfile.is_file())
                 wpid = int(pidfile.read_text().strip())
                 os.kill(wpid, 0)

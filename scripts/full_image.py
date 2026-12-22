@@ -26,6 +26,7 @@ DEFAULT_A6XX_PATCHES = ROOT / 'patches/drm-618-a6xx-upstream'
 DEFAULT_A6XX_MMIO_FIX_PATCHES = ROOT / 'patches/drm-618-a6xx-mmio-fix'
 DEFAULT_DPU_CRTC_KICKOFF_PATCHES = ROOT / 'patches/drm-618-dpu-crtc-kickoff'
 DEFAULT_MSM_ASYNC_CLOSE_PATCHES = ROOT / 'patches/drm-618-msm-async-close'
+DEFAULT_A6XX_UBWC_HBB_PATCHES = ROOT / 'patches/drm-618-a6xx-ubwc-hbb'
 # In-tree kernel/edp-618 s2idle patches applied unconditionally in source mode.
 # Out-of-tree Type-C module patches (spx-qmp-lifecycle.patch and
 # spx-dwc3-ffs-ep0-dequeue.patch) are applied by scripts/build-spx-typec.py onto
@@ -96,6 +97,18 @@ HYBRID_REMOVE_PROPS = {'ro.vendor.hwcomposer.mode=client', 'vendor.minigbm.debug
 HYBRID_REPLACE_PROPS = {
     'debug.sf.disable_client_composition_cache=1': 'debug.sf.disable_client_composition_cache=0',
 }
+HYBRID_UPSERT_PROPS = (
+    ('debug.sf.use_phase_offsets_as_durations', '1'),
+    ('debug.sf.late.sf.duration', '10500000'),
+    ('debug.sf.late.app.duration', '12500000'),
+    ('debug.sf.early.sf.duration', '12500000'),
+    ('debug.sf.early.app.duration', '14500000'),
+    ('debug.sf.earlyGl.sf.duration', '13500000'),
+    ('debug.sf.earlyGl.app.duration', '14500000'),
+    ('debug.sf.predict_hwc_composition_strategy', '1'),
+    ('debug.sf.layer_caching_max_pool_size', '4'),
+    ('dalvik.vm.usap_pool_enabled', 'true'),
+)
 MESA_REQUIRED_PROPS = ('ro.hardware.egl=freedreno', 'ro.hardware.vulkan=freedreno',
                        'ro.vendor.hwcomposer.mode=client')
 MESA_STAGE_LINES = (
@@ -356,6 +369,15 @@ def hybrid_runtime(
     if vfc_path in bodies:
         bodies[vfc_path] = append_selinux_context_lines(bodies[vfc_path])
 
+    for rc_rel, src_rel in (
+        ('etc/init/hwc3-drm.rc', 'configs/sq2-qti-system-composer.rc'),
+        ('etc/init/vendor.qti.hardware.display.allocator-service.rc', 'configs/sq2-qti-system-allocator.rc'),
+    ):
+        rc_path = f'{qti_prefix}/root/{rc_rel}'
+        if rc_path in bodies:
+            bodies[rc_path] = (ROOT / src_rel).read_bytes().replace(b'\r\n', b'\n')
+            records[rc_path] = new_record(0o100644)
+
     # Rewrite INSTALL_FILES, SYMLINKS, INSTALLED_SHA256SUMS, and SHA256SUMS deterministically.
     root_prefix = qti_prefix + '/root/'
     install_rel_paths = sorted(
@@ -405,7 +427,10 @@ def hybrid_runtime(
     all_sums = [f'{_sha256(bodies[root_prefix + rel])}  root/{rel}' for rel in install_rel_paths] + sorted(non_root_sums)
     bodies[qti_prefix + '/SHA256SUMS'] = ('\n'.join(all_sums) + '\n').encode()
 
-    # Remove minigbm/client-only overrides and enable SF client composition caching.
+    # Remove minigbm/client-only overrides, enable SF client composition caching,
+    # and apply tuned VSync durations, strategy prediction, layer cache pool, and USAP pool.
+    upsert_map = dict(HYBRID_UPSERT_PROPS)
+    seen_upsert = set()
     filtered_props = []
     for line in props_text.splitlines(keepends=True):
         stripped = line.strip()
@@ -415,7 +440,20 @@ def hybrid_runtime(
             eol = '\n' if line.endswith('\n') else ''
             filtered_props.append(HYBRID_REPLACE_PROPS[stripped] + eol)
             continue
+        if stripped and not stripped.startswith('#') and '=' in stripped:
+            key = stripped.split('=', 1)[0].strip()
+            if key in upsert_map:
+                if key not in seen_upsert:
+                    eol = '\n' if line.endswith('\n') else ''
+                    filtered_props.append(f'{key}={upsert_map[key]}{eol}')
+                    seen_upsert.add(key)
+                continue
         filtered_props.append(line)
+    if filtered_props and not filtered_props[-1].endswith('\n'):
+        filtered_props[-1] += '\n'
+    for key, val in HYBRID_UPSERT_PROPS:
+        if key not in seen_upsert:
+            filtered_props.append(f'{key}={val}\n')
     bodies[prop_name] = ''.join(filtered_props).encode()
 
     init = init.replace(HYBRID_STAGE_LINE, b'')
@@ -1080,6 +1118,37 @@ def install_powerhint(records, bodies):
     records['etc/googlebook-security/etc/powerhint.json'] = new_record(0o100644)
 
 
+def install_task_profiles(records, bodies):
+    """Install configs/task_profiles.sq2.json into the vendor overlay task_profiles path."""
+    raw = (ROOT / 'configs/task_profiles.sq2.json').read_bytes().replace(b'\r\n', b'\n')
+    parsed = json.loads(raw.decode('utf-8'))
+    profiles = parsed.get('Profiles')
+    require(isinstance(profiles, list) and profiles, 'task_profiles.sq2.json missing Profiles')
+    by_name = {p.get('Name'): p for p in profiles if isinstance(p, dict)}
+    for req_name in ('SFMainPolicy', 'SFRenderEnginePolicy'):
+        entry = by_name.get(req_name)
+        require(entry is not None, f'task_profiles.sq2.json missing {req_name}')
+        actions = entry.get('Actions')
+        require(
+            isinstance(actions, list)
+            and any(
+                isinstance(a, dict)
+                and a.get('Name') == 'JoinCgroup'
+                and isinstance(a.get('Params'), dict)
+                and a['Params'].get('Controller') == 'cpuset'
+                and a['Params'].get('Path') == 'top-app'
+                for a in actions
+            ),
+            f'task_profiles.sq2.json {req_name} must join cpuset top-app',
+        )
+    records.setdefault('etc/googlebook-security', new_record(0o040755))
+    bodies.setdefault('etc/googlebook-security', b'')
+    records.setdefault('etc/googlebook-security/etc', new_record(0o040755))
+    bodies.setdefault('etc/googlebook-security/etc', b'')
+    bodies['etc/googlebook-security/etc/task_profiles.json'] = raw
+    records['etc/googlebook-security/etc/task_profiles.json'] = new_record(0o100644)
+
+
 def install_event_watchers(records, bodies, event_wait_bytes=None):
     """Install event-driven spx-event-wait binary and updated watcher scripts."""
     binary = event_wait_bytes if event_wait_bytes is not None else build_event_wait()
@@ -1218,6 +1287,7 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
     install_power_tune(records, bodies)
     install_display_compat(records, bodies)
     install_powerhint(records, bodies)
+    install_task_profiles(records, bodies)
     install_event_watchers(records, bodies, (compiled_helpers or {}).get('bin/spx-event-wait'))
     for helper_name, helper_rel in (
         ('bin/el2-rmtfs-start', 'probe/virtualization/el2-rmtfs-start'),
@@ -1582,7 +1652,8 @@ def build(args, compile_kernel):
                                  DEFAULT_DPU_CRTC_KICKOFF_PATCHES,
                                  ROOT / "patches/drm-618-msm-submit",
                                  ROOT / "patches/drm-618-msm-vmbind-resv",
-                                 DEFAULT_MSM_ASYNC_CLOSE_PATCHES)
+                                 DEFAULT_MSM_ASYNC_CLOSE_PATCHES,
+                                 DEFAULT_A6XX_UBWC_HBB_PATCHES)
             patch_report = apply_kernel_patches(kernel_patches, extracted/'kernel', args.output, run,
                                                 external_source=extracted/'external',
                                                 extra_patch_dirs=extra_patches)

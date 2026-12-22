@@ -10,8 +10,8 @@
     {
       "Name": "TopAppUclampMin",
       "Path": "/dev/cpuctl/top-app/cpu.uclamp.min",
-      "Values": ["50", "30", "15", "0"],
-      "DefaultIndex": 3,
+      "Values": ["80", "50", "40", "15", "0"],
+      "DefaultIndex": 4,
       "ResetOnInit": true
     },
     {
@@ -19,6 +19,13 @@
       "Path": "/dev/cpuctl/top-app/cpu.uclamp.max",
       "Values": ["40", "50", "70", "max"],
       "DefaultIndex": 3,
+      "ResetOnInit": true
+    },
+    {
+      "Name": "ForegroundUclampMin",
+      "Path": "/dev/cpuctl/foreground/cpu.uclamp.min",
+      "Values": ["50", "40", "0"],
+      "DefaultIndex": 2,
       "ResetOnInit": true
     },
     {
@@ -48,18 +55,33 @@
       "Values": ["30", "80", "50"],
       "DefaultIndex": 2,
       "ResetOnInit": true
+    },
+    {
+      "Name": "GpuMinFreq",
+      "Path": "/sys/class/devfreq/2c00000.gpu/min_freq",
+      "Values": ["590000000", "500000000", "405000000", "177000000"],
+      "DefaultIndex": 3,
+      "ResetOnInit": true
     }
   ],
   "Actions": [
-    {"PowerHint": "INTERACTION", "Node": "TopAppSchedulerWeight", "Duration": 150, "Value": "2048"},
-    {"PowerHint": "INTERACTION", "Node": "TopAppUclampMin", "Duration": 150, "Value": "15"},
+    {"PowerHint": "INTERACTION", "Node": "TopAppSchedulerWeight", "Duration": 350, "Value": "2048"},
+    {"PowerHint": "INTERACTION", "Node": "TopAppUclampMin", "Duration": 350, "Value": "40"},
+    {"PowerHint": "INTERACTION", "Node": "ForegroundUclampMin", "Duration": 350, "Value": "40"},
+    {"PowerHint": "INTERACTION", "Node": "GpuMinFreq", "Duration": 350, "Value": "500000000"},
     {"PowerHint": "LAUNCH", "Node": "TopAppSchedulerWeight", "Duration": 2000, "Value": "2048"},
-    {"PowerHint": "LAUNCH", "Node": "TopAppUclampMin", "Duration": 2000, "Value": "50"},
-    {"PowerHint": "CAMERA_LAUNCH", "Node": "TopAppUclampMin", "Duration": 1500, "Value": "50"},
+    {"PowerHint": "LAUNCH", "Node": "TopAppUclampMin", "Duration": 2000, "Value": "80"},
+    {"PowerHint": "LAUNCH", "Node": "ForegroundUclampMin", "Duration": 2000, "Value": "50"},
+    {"PowerHint": "LAUNCH", "Node": "GpuMinFreq", "Duration": 1500, "Value": "590000000"},
+    {"PowerHint": "CAMERA_LAUNCH", "Node": "TopAppUclampMin", "Duration": 1500, "Value": "80"},
+    {"PowerHint": "CAMERA_LAUNCH", "Node": "ForegroundUclampMin", "Duration": 1500, "Value": "40"},
     {"PowerHint": "AUDIO_STREAMING_LOW_LATENCY", "Node": "TopAppUclampMin", "Duration": 0, "Value": "15"},
     {"PowerHint": "EXPENSIVE_RENDERING", "Node": "TopAppUclampMin", "Duration": 0, "Value": "15"},
-    {"PowerHint": "GAME", "Node": "TopAppUclampMin", "Duration": 0, "Value": "30"},
-    {"PowerHint": "FIXED_PERFORMANCE", "Node": "TopAppUclampMin", "Duration": 0, "Value": "50"},
+    {"PowerHint": "EXPENSIVE_RENDERING", "Node": "GpuMinFreq", "Duration": 0, "Value": "405000000"},
+    {"PowerHint": "GAME", "Node": "TopAppUclampMin", "Duration": 0, "Value": "40"},
+    {"PowerHint": "GAME", "Node": "GpuMinFreq", "Duration": 0, "Value": "500000000"},
+    {"PowerHint": "FIXED_PERFORMANCE", "Node": "TopAppUclampMin", "Duration": 0, "Value": "80"},
+    {"PowerHint": "FIXED_PERFORMANCE", "Node": "GpuMinFreq", "Duration": 0, "Value": "590000000"},
     {"PowerHint": "LOW_POWER", "Node": "TopAppUclampMax", "Duration": 0, "Value": "70"},
     {"PowerHint": "LOW_POWER", "Node": "ForegroundUclampMax", "Duration": 0, "Value": "65"},
     {"PowerHint": "LOW_POWER", "Node": "BackgroundUclampMax", "Duration": 0, "Value": "20"},
@@ -79,5 +101,32 @@
     {"PowerHint": "PROFILE_AC_POLICY", "Node": "BackgroundUclampMax", "Duration": 0, "Value": "50"},
     {"PowerHint": "PROFILE_AC_POLICY", "Node": "SystemBackgroundUclampMax", "Duration": 0, "Value": "60"},
     {"PowerHint": "PROFILE_AC_POLICY", "Node": "Dex2oatUclampMax", "Duration": 0, "Value": "80"}
+  ],
+  "AdpfConfig": [
+    {
+      "Name": "ADPF_DEFAULT",
+      "PID_On": true,
+      "PID_Po": 5.0,
+      "PID_Pu": 3.0,
+      "PID_I": 0.001,
+      "PID_I_Init": 200,
+      "PID_I_High": 512,
+      "PID_I_Low": -120,
+      "PID_Do": 500.0,
+      "PID_Du": 0.0,
+      "SamplingWindow_P": 1,
+      "SamplingWindow_I": 0,
+      "SamplingWindow_D": 1,
+      "UclampMin_On": true,
+      "UclampMin_Init": 288,
+      "UclampMin_High": 896,
+      "UclampMin_Low": 0,
+      "UclampMin_LoadUp": 320,
+      "UclampMin_LoadReset": 320,
+      "UclampMin_LoadSpike": 512,
+      "ReportingRateLimitNs": 8333333,
+      "TargetTimeFactor": 1.0,
+      "StaleTimeFactor": 20.0
+    }
   ]
 }

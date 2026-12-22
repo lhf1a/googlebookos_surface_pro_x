@@ -332,14 +332,14 @@ int main(int argc, char **argv) {
     assert(dec.backend == SQ2_VK_BACKEND_TURNIP);
     assert(strcmp(dec.reason, "guard:system-on-global-qcom") == 0);
 
-    /* 3DMark, Chrome, Winlator default to turnip */
+    /* 3DMark and Chrome default to qcom; Winlator stays on turnip (Vulkan 1.3) */
     struct sq2_vk_eval_input bm = {
         .uid = 10170,
         .cmdline_arg0 = "com.futuremark.dmandroid.application",
         .policy_conf_text = policy_text,
     };
     assert(sq2_vk_evaluate_policy(&bm, &dec) == 0);
-    assert(dec.backend == SQ2_VK_BACKEND_TURNIP);
+    assert(dec.backend == SQ2_VK_BACKEND_QCOM);
     assert(strcmp(dec.reason, "conf:type") == 0);
 
     struct sq2_vk_eval_input chrome = {
@@ -348,7 +348,7 @@ int main(int argc, char **argv) {
         .policy_conf_text = policy_text,
     };
     assert(sq2_vk_evaluate_policy(&chrome, &dec) == 0);
-    assert(dec.backend == SQ2_VK_BACKEND_TURNIP);
+    assert(dec.backend == SQ2_VK_BACKEND_QCOM);
     assert(strcmp(dec.reason, "conf:app") == 0);
 
     struct sq2_vk_eval_input winlator = {
@@ -396,9 +396,9 @@ int main(int argc, char **argv) {
 
     /* Per-type property override */
     struct sq2_vk_eval_input type_over = bm;
-    type_over.prop_type_override = "qcom";
+    type_over.prop_type_override = "turnip";
     assert(sq2_vk_evaluate_policy(&type_over, &dec) == 0);
-    assert(dec.backend == SQ2_VK_BACKEND_QCOM);
+    assert(dec.backend == SQ2_VK_BACKEND_TURNIP);
     assert(strcmp(dec.reason, "prop:type.benchmark") == 0);
 
     /* Global property guard on system UID */
@@ -427,7 +427,7 @@ int main(int argc, char **argv) {
         .policy_conf_text = policy_text,
     };
     assert(sq2_vk_evaluate_policy(&zyg, &dec) == 0);
-    assert(dec.backend == SQ2_VK_BACKEND_TURNIP);
+    assert(dec.backend == SQ2_VK_BACKEND_QCOM);
     assert(dec.cacheable == 0);
     assert(strcmp(dec.reason, "guard:zygote") == 0);
 

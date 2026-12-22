@@ -8,4 +8,4 @@ service vendor.graphics.allocator /vendor/bin/hw/vendor.qti.hardware.display.all
     capabilities SYS_NICE
     setenv LD_LIBRARY_PATH /vendor/lib64/sq2-qti-display:/system/lib64:/apex/com.android.i18n/lib64:/apex/com.android.tethering/lib64:/vendor/lib64
     onrestart restart surfaceflinger
-    task_profiles ServiceCapacityLow
+    task_profiles ProcessCapacityHigh HighPerformance

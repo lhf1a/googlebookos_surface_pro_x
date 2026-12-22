@@ -49,7 +49,11 @@ def main():
     p.add_argument("--drm-device-lifecycle", action="store_true")
     p.add_argument("--dpu-display-topology", action="store_true")
     p.add_argument("--dpu-events", action="store_true")
+    p.add_argument("--dpu-rgb-overlay", action="store_true")
+    p.add_argument("--dpu-vsync-dedup", action="store_true")
     a = p.parse_args()
+    if (a.dpu_rgb_overlay or a.dpu_vsync_dedup) and not a.dpu_events:
+        p.error("--dpu-rgb-overlay and --dpu-vsync-dedup require --dpu-events")
     if a.dpu_display_topology or a.dpu_events:
         a.dpu_sdm_contract = True
     if a.dpu_events:
@@ -119,15 +123,32 @@ def main():
             patch_commands.append({"cwd": str(stage), "argv": patch_command})
             for relative, digest in adaptation["patched_sources"].items():
                 verify(stage, relative, digest)
+        for enabled, patch_rel in (
+            (a.dpu_rgb_overlay, "patches/sm8350-dpu-rgb-overlay.patch"),
+            (a.dpu_vsync_dedup, "patches/sm8350-dpu-vsync-dedup.patch"),
+        ):
+            if enabled:
+                patch_path = ROOT / patch_rel
+                patch_command = ["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch_path)]
+                subprocess.run(patch_command, cwd=stage, check=True)
+                patch_commands.append({"cwd": str(stage), "argv": patch_command})
+                inputs[str(patch_path)] = sha(patch_path)
         a.source = stage
     module_sources = {name: sources(a.source, group["directory"])
                       for name, group in config["modules"].items()}
     (a.output / "libdrm.so").write_bytes(a.drm_library.read_bytes())
+    cxx_header = a.output / "sdm-platform-cxx.h"
+    cxx_header.write_text(
+        f'#include "{ROOT / "probe/graphics/quest2-platform-cxx.h"}"\n'
+        '#include <__availability>\n'
+        '#undef _LIBCPP_AVAILABILITY_HAS_ADDITIONAL_IOSTREAM_EXPLICIT_INSTANTIATIONS_1\n'
+        '#define _LIBCPP_AVAILABILITY_HAS_ADDITIONAL_IOSTREAM_EXPLICIT_INSTANTIATIONS_1 0\n'
+    )
     flags = [str(a.cc), "--target=aarch64-linux-android35", "-std=c++17", "-O2",
              "-fPIC", "-nostdlib++", "-fno-operator-names", "-Wall", "-Wextra", "-Werror",
              "-Wno-unused-parameter", "-Wno-missing-field-initializers",
              "-Wno-c99-designator", "-Wno-unqualified-std-cast-call",
-             "-DPP_DRM_ENABLE", "-include", str(ROOT / "probe/graphics/quest2-platform-cxx.h")]
+             "-DPP_DRM_ENABLE", "-include", str(cxx_header)]
     for path in (a.source / "include", a.source / "libdebug", a.source / "libdrmutils",
                  a.source / "sde-drm", a.source / "sdm/include", a.source / "sdm/libs/core",
                  a.source / "sdm/libs/core/drm", a.references / "kernel-uapi",
@@ -195,6 +216,8 @@ def main():
              "dpu_inherited_planes": a.dpu_events,
               "dpu_sdr_color": a.dpu_events,
              "dpu_busy_commit": a.dpu_events,
+             "dpu_rgb_overlay": a.dpu_rgb_overlay,
+             "dpu_vsync_dedup": a.dpu_vsync_dedup,
              "sha256": {path.name: sha(path) for path in list(a.output.glob("*.so"))},
              "limitations": config["limitations"]}
     (a.output / "BUILD.json").write_text(json.dumps(build, indent=2) + "\n")

@@ -1,0 +1,26 @@
+From: Surface Pro X Android Project <spx@localhost>
+Subject: [PATCH] drm/msm/a6xx: Match a680 highest_bank_bit to sc8180x UBWC config (16)
+
+On sc8180x/sc8180xp (Adreno 680), drivers/soc/qcom/ubwc_config.c defines
+sc8180x_data.highest_bank_bit = 16 (used by MDSS and DPU SSPP).
+a6xx_calc_ubwc_config() overwrites cfg->highest_bank_bit = 15 and omits
+adreno_is_a680(gpu) from the highest_bank_bit = 16 list, causing a boot
+warning ("Inconclusive highest_bank_bit value: 15 (GPU) vs 16 (UBWC_CFG)")
+and UBWC level-2/3 bank-swizzle corruption whenever DPU directly scans out
+a GPU-rendered UBWC surface whose aligned macrotile stride is divisible by
+8 or 16 (such as 2048px-wide two-pane content windows in Settings/Feishu).
+
+Add adreno_is_a680(gpu) to the highest_bank_bit = 16 list so GPU, DPU,
+MDSS, and MSM_PARAM_HIGHEST_BANK_BIT all agree on 16.
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -742,6 +742,7 @@
+ 
+ 	if (adreno_is_a650(gpu) ||
+ 	    adreno_is_a660(gpu) ||
++	    adreno_is_a680(gpu) ||
+ 	    adreno_is_a690(gpu) ||
+ 	    adreno_is_a730(gpu) ||
+ 	    adreno_is_a740_family(gpu)) {

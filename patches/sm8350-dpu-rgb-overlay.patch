@@ -8,7 +8,7 @@ index 5610723..d4582e0 100644
  
 -// Opaque video underlays preserve stack order; SF clears their areas before upper client layers.
 +// Hardware DPU composition for kernel-managed built-in display:
-+// 1. Full-stack (<= 4 layers, <= 4 pipes): promote all eligible RGB/NV12 layers (no GPU_TARGET).
++// 1. Full-stack (<= 6 layers, <= 6 pipes): promote all eligible RGB/NV12 layers (no GPU_TARGET).
 +// 2. Mixed-mode opaque NV12 video underlay(s) + GPU_TARGET.
 +// 3. Mixed-mode single highest-z large opaque RGB underlay + cached GPU_TARGET.
  std::vector<uint32_t> Strategy::GetDpuOverlayIndices(uint32_t max_layers) const {
@@ -142,11 +142,11 @@ index 5610723..d4582e0 100644
 +           sde_drm::DpuColorSupported(false, target.input_buffer.color_metadata);
 +  };
 +
-+  // Tier 1: Full-stack hardware composition (<= 4 layers, <= 4 pipes total) — 0% RenderEngine.
++  // Tier 1: Full-stack hardware composition (<= 6 layers, <= 6 pipes total) — 0% RenderEngine.
 +  const uint32_t total_hw_pipes =
 +      hw_resource_info_.num_vig_pipe + hw_resource_info_.num_rgb_pipe + hw_resource_info_.num_dma_pipe;
-+  const uint32_t full_pipe_cap = std::min<uint32_t>(total_hw_pipes, 4u);
-+  if (hw_layers_info_->app_layer_count <= std::min<uint32_t>(max_layers, 4u)) {
++  const uint32_t full_pipe_cap = std::min<uint32_t>(total_hw_pipes, 6u);
++  if (hw_layers_info_->app_layer_count <= std::min<uint32_t>(max_layers, 6u)) {
 +    std::vector<uint32_t> all;
 +    all.reserve(hw_layers_info_->app_layer_count);
 +    uint32_t vig_used = 0, dma_only_used = 0, pipes_used = 0;

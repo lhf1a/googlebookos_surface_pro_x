@@ -124,8 +124,22 @@ static bool buildRequestPacket(const Bytes& targetUid,uint32_t msg,const Bytes& 
  packet={0};le(packet,txn,2);le(packet,0x20,2);le(packet,body.size(),2);append(packet,body);
  return true;
 }
-static bool isQmiClientResponse(const Bytes& packet,uint16_t expectedTxn){
- return packet.size()>=7&&packet[0]==2&&u16(packet.data()+1)==expectedTxn&&u16(packet.data()+3)==0x20&&u16(packet.data()+5)==packet.size()-7;
+enum class QmiRespStatus { Unmatched, Ok, Failed };
+static QmiRespStatus classifyQmiClientResponse(const Bytes& packet,uint16_t expectedTxn){
+ if(packet.size()<7||packet[0]!=2||u16(packet.data()+1)!=expectedTxn||u16(packet.data()+3)!=0x20||u16(packet.data()+5)!=packet.size()-7)return QmiRespStatus::Unmatched;
+ for(size_t p=7;p<packet.size();){
+  if(packet.size()-p<3)return QmiRespStatus::Failed;
+  uint8_t tlvType=packet[p];
+  uint16_t tlvLen=u16(packet.data()+p+1);
+  p+=3;
+  if(tlvLen>packet.size()-p)return QmiRespStatus::Failed;
+  if(tlvType==0x02&&(tlvLen<2||u16(packet.data()+p)!=0))return QmiRespStatus::Failed;
+  p+=tlvLen;
+ }
+ return QmiRespStatus::Ok;
+}
+[[maybe_unused]] static bool isQmiClientResponse(const Bytes& packet,uint16_t expectedTxn){
+ return classifyQmiClientResponse(packet,expectedTxn)==QmiRespStatus::Ok;
 }
 static bool isPeerDownCtrl(const Bytes& packet,uint32_t peerNode,uint32_t peerPort){
  if(packet.size()<sizeof(qrtr_ctrl_pkt))return false;
@@ -161,18 +175,25 @@ static bool parseSamplePacket(const Bytes& packet,const Bytes& expectedUid,std::
  }
  return out.size()>before;
 }
-static int64_t now(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
+static int64_t bootNow(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
+static int64_t monoNow(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
 // Shared QMI ACK handshake for configure()/disable(): consumes unrelated
-// packets until the response matching txn arrives, the socket is lost
-// (fd<0), or timeoutMs elapses. Returns true only on the matching ACK.
+// packets until the response matching txn arrives, SLPI rejects it, the
+// socket is lost (fd<0), or timeoutMs elapses. Uses CLOCK_MONOTONIC so
+// s2idle time does not falsely expire pending handshakes on thaw, and
+// polls at least once so an already-queued ACK is not missed.
 static bool awaitQmiAck(int& fd,uint16_t txn,int timeoutMs,bool (*receiveFn)(void*,Bytes&,int),void* context){
  Bytes packet;
- int64_t deadline=now()+int64_t(std::max(1,timeoutMs))*1000000;
- while(now()<deadline&&fd>=0){
-  int waitMs=int(std::min<int64_t>(50,std::max<int64_t>(1,(deadline-now()+999999)/1000000)));
+ int64_t deadline=monoNow()+int64_t(std::max(0,timeoutMs))*1000000;
+ do{
+  if(fd<0)return false;
+  int64_t remNs=deadline-monoNow();
+  int waitMs=remNs<=0?0:int(std::min<int64_t>(50,(remNs+999999)/1000000));
   if(!receiveFn(context,packet,waitMs))continue;
-  if(isQmiClientResponse(packet,txn))return true;
- }
+  QmiRespStatus st=classifyQmiClientResponse(packet,txn);
+  if(st==QmiRespStatus::Ok)return true;
+  if(st==QmiRespStatus::Failed)return false;
+ }while(monoNow()<deadline&&fd>=0);
  return false;
 }
 SscSensor::SscSensor(std::string dataType):type(std::move(dataType)){}
@@ -224,13 +245,13 @@ bool SscSensor::receiveForAck(void* self,std::vector<uint8_t>& packet,int waitMs
 }
 bool SscSensor::receive(Bytes& b,int timeoutMs,int wakeFd){
  if(fd<0)return false;
- int64_t deadline=timeoutMs>0?now()+int64_t(timeoutMs)*1000000:0;
+ int64_t deadline=timeoutMs>0?monoNow()+int64_t(timeoutMs)*1000000:0;
  while(true){
-  int wait=timeoutMs<=0?timeoutMs:int(std::max<int64_t>(1,(deadline-now()+999999)/1000000));
+  int wait=timeoutMs<=0?timeoutMs:int(std::max<int64_t>(1,(deadline-monoNow()+999999)/1000000));
   pollfd pfds[2]={{fd,POLLIN,0},{wakeFd,POLLIN,0}};
   nfds_t nfds=wakeFd>=0?2:1;
   int pr=poll(pfds,nfds,wait);
-  if(pr<0&&errno==EINTR){if(timeoutMs>0&&now()>=deadline)return false;continue;}
+  if(pr<0&&errno==EINTR){if(timeoutMs>0&&monoNow()>=deadline)return false;continue;}
   if(pr<=0)return false;
   if(wakeFd>=0&&(pfds[1].revents&(POLLIN|POLLERR|POLLHUP)))return false;
   if(pfds[0].revents&(POLLERR|POLLHUP|POLLNVAL)){closeRaw();return false;}
@@ -266,9 +287,9 @@ SscProbeResult SscSensor::openInternal(int timeoutMs){
  sockaddr_qrtr control{AF_QIPCRTR,node,port};
  qrtr_ctrl_pkt lookup{};lookup.cmd=QRTR_TYPE_NEW_LOOKUP;lookup.server.service=400;
  if(sendto(fd,&lookup,sizeof(lookup),0,reinterpret_cast<sockaddr*>(&control),sizeof(control))!=sizeof(lookup)){closeRaw();return SscProbeResult::Unavailable;}
- Bytes packet;bool found=false;int64_t deadline=now()+int64_t(timeoutMs)*1000000;
- while(now()<deadline){
-  int waitMs=int(std::min<int64_t>(200,std::max<int64_t>(1,(deadline-now()+999999)/1000000)));
+ Bytes packet;bool found=false;int64_t deadline=monoNow()+int64_t(timeoutMs)*1000000;
+ while(monoNow()<deadline){
+  int waitMs=int(std::min<int64_t>(200,std::max<int64_t>(1,(deadline-monoNow()+999999)/1000000)));
   if(!receive(packet,waitMs))continue;
   if(packet.size()>=sizeof(qrtr_ctrl_pkt)){
    qrtr_ctrl_pkt p{};std::memcpy(&p,packet.data(),sizeof(p));
@@ -278,9 +299,9 @@ SscProbeResult SscSensor::openInternal(int timeoutMs){
  if(!found){closeRaw();return SscProbeResult::Unavailable;}
  uid=suidServiceUid();
  if(!send(kSscMsgSuidReq,query,kSscDeliveryWakeup)){closeRaw();return SscProbeResult::Unavailable;}
- deadline=now()+int64_t(timeoutMs)*1000000;
- while(now()<deadline){
-  int waitMs=int(std::min<int64_t>(200,std::max<int64_t>(1,(deadline-now()+999999)/1000000)));
+ deadline=monoNow()+int64_t(timeoutMs)*1000000;
+ while(monoNow()<deadline){
+  int waitMs=int(std::min<int64_t>(200,std::max<int64_t>(1,(deadline-monoNow()+999999)/1000000)));
   if(!receive(packet,waitMs))continue;
   Bytes resolved;
   SscProbeResult r=parseSuidResponse(packet,uid,type,resolved);
@@ -296,12 +317,14 @@ bool SscSensor::configure(float hz,uint32_t batchPeriodUs,int ackTimeoutMs){
  if(fd<0||!buildRatePayload(hz,payload))return false;
  // SLPI can silently drop a config after screen-off/suspend; without the
  // QMI ACK the worker would believe the stream is up and wait on an empty
- // socket forever. A missing ACK is reported as failure so the caller
- // rebuilds the connection instead.
+ // socket forever. Mark streaming as soon as send() succeeds so a timed-out
+ // or late-accepted config still sends DISABLE_REQ on close() instead of
+ // issuing a raw close (which crashes SLPI).
  uint16_t txn=transaction+1;
  if(!send(kSscMsgStdSensorConfig,payload,kSscDeliveryNoWakeup,batchPeriodUs))return false;
+ streaming=true;
  if(!waitQmiAck(txn,ackTimeoutMs))return false;
- streaming=true;return true;
+ return true;
 }
 bool SscSensor::rate(float hz){return configure(hz,0);}
 bool SscSensor::flush(){
@@ -311,14 +334,14 @@ bool SscSensor::flush(){
 int SscSensor::read(SscSample&out,int timeoutMs){
  if(!pending.empty()){out=pending.front();pending.erase(pending.begin());return 1;}
  Bytes packet;if(fd<0||!receive(packet,timeoutMs))return fd<0?-1:0;
- if(!parseSamplePacket(packet,uid,pending,timeOffset,timeSet,now()))return 0;
+ if(!parseSamplePacket(packet,uid,pending,timeOffset,timeSet,bootNow()))return 0;
  out=pending.front();pending.erase(pending.begin());return 1;
 }
 int SscSensor::readBatch(std::vector<SscSample>&out,int timeoutMs,int wakeFd){
  out.clear();
  if(!pending.empty()){out.swap(pending);return int(out.size());}
  Bytes packet;if(fd<0||!receive(packet,timeoutMs,wakeFd))return fd<0?-1:0;
- if(!parseSamplePacket(packet,uid,out,timeOffset,timeSet,now()))return 0;
+ if(!parseSamplePacket(packet,uid,out,timeOffset,timeSet,bootNow()))return 0;
  return int(out.size());
 }
 }

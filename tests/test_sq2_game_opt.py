@@ -384,8 +384,10 @@ class Sq2GameOptTests(unittest.TestCase):
                 policy_text = zf.read('system/vendor/etc/sq2-vulkan-policy.conf').decode('utf-8')
                 self.assertIn('type unity = qcom', policy_text)
                 self.assertIn('type unreal = qcom', policy_text)
+                self.assertIn('type emulator_vk13 = turnip', policy_text)
                 self.assertIn('app com.kurogame.* = qcom', policy_text)
-                self.assertIn('default = turnip', policy_text)
+                self.assertIn('app com.android.chrome = qcom', policy_text)
+                self.assertIn('default = qcom', policy_text)
                 if WT_POLICY_CONF.is_file():
                     self.assertEqual(
                         policy_text.strip(),

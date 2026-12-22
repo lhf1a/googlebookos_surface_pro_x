@@ -4,6 +4,17 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.1.0 (2026-12-22)
+
+- **Upstream Base Update**: Upgraded the Android 17 base to `CL3B.260622.301.R2 / 17068098` (security patch `2026-12-01`). The compacted `super` image is `3,462 MiB`, preserving compatibility with legacy 5-partition and 39-partition layouts. Includes a `super-delta` OTA package for direct incremental upgrades from `286.R2` (`v1.0.0`–`v1.0.5`).
+- **Graphics & Display Performance**: Switched the default Vulkan backend for system, UI, and general apps to QCOM (keeping Turnip for emulators/Vulkan 1.3 workloads), and enabled SkiaVK for HWUI and RenderEngine. Enabled 6-layer DPU RGB hardware overlay composition with VSync deduplication, fixed Adreno 680/690 UBWC HBB configuration, and updated `sq2-game-opt` to `v1.0.2`.
+- **Scheduling, Responsiveness & Suspend Hygiene**: Added SQ2-specific `powerhint` and `task_profiles` for interaction boost and core-group placement, reduced wake-time USB overhead, deferred USB autosuspend until system boot completes, and tightened `s2idle` power hygiene.
+- **Sensors & SLPI Stability**: Reworked sensor SubHAL SSC configuration ACK verification and stream-stall recovery, added `rpcd` shutdown watching and power-island config, and added kernel patches for `glink` fast-abort on shutdown and `remoteproc` read-only crash subdev cleanup to eliminate boot-time SLPI crashes.
+- **Offline OTA Console Progress & Built-In Apps**: Added live `/dev/console` step status and progress bars during offline OTA staging. Incremented `versionCode` across all 8 built-in apps and overlays using their existing signing certificates.
+- **Verification Scope**: The integrated build was hardware-verified on one Surface Pro X SQ2 across boot, all 4 sensors, touch, `2880x1920@60Hz` eDP display, and 5 consecutive `s2idle` suspend/resume cycles (`5/5` passed, including a ~6.5-minute screen-off sleep with power-button wake and zero GDSC/display/SLPI errors). Final release artifacts passed host privacy, signing, and simulated keep-data OTA checks (`full`, `super-delta`, `esp`). SQ1 units and overnight standby remain to be verified.
+
+---
+
 ## v1.0.5 (2026-12-16)
 
 - GNSS now waits for peripheral initialization before native eSIM staging. GPS availability follows hardware declarations rather than a fixed override. On devices where the two color cameras share a CCI controller, shorten that controller's idle delay to prevent front-camera reset timeouts after rear-camera use.

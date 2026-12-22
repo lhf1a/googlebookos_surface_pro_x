@@ -3,7 +3,7 @@
 Applies patches/sm8350-dpu-rgb-overlay.patch cleanly (--fuzz=0) to a staged QTI
 display source tree (from QTI_DISPLAY_BASE or sdm-work/staged), extracts the real
 patched Strategy, ResourceDefault, CompManager, DisplayBase, and DpuColorSupported
-implementations, and exercises Tier 1 (full-stack <= 4 layers), Tier 2 (NV12
+implementations, and exercises Tier 1 (full-stack <= 6 layers), Tier 2 (NV12
 underlay), Tier 3 (single highest-z large opaque RGB underlay + cached GPU_TARGET),
 pipe-allocation order (VIG-first for YUV/scaled, DMA-first for 1:1 RGB), and
 hardware TEST_ONLY retry/cleanup guardrails under ASan + UBSan.
@@ -449,7 +449,7 @@ int main() {
   ++cases;
  }
 
- // 6. Tier 1 4-pipe cap: 3 wide layers needing 2 pipes each (6 > 4) must NOT take >4 pipes; falls to Tier 3
+ // 6. Tier 1 6-pipe cap: 4 wide layers needing 2 pipes each (8 > 6) must NOT take >6 pipes; falls to Tier 3
  {
   Harness h;
   h.strategy.hw_resource_info_.max_pipe_width = h.resources.hw_res_info_.max_pipe_width = 2048;
@@ -457,18 +457,42 @@ int main() {
   Layer l0 = make_rgb(0, 0, 2880, 1920, kFormatRGBA8888, kBlendingOpaque);
   Layer l1 = make_rgb(0, 68, 2880, 1815, kFormatRGBA8888Ubwc, kBlendingOpaque);
   Layer l2 = make_rgb(0, 0, 2880, 68, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer l3 = make_rgb(0, 1740, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied);
   Layer target = make_target();
-  h.bind({&l0, &l1, &l2}, &target);
+  h.bind({&l0, &l1, &l2, &l3}, &target);
   assert(h.start() == 2);
   h.next();
-  // Tier 1 rejected (6 pipes > 4 cap); Tier 3 selects highest-z opaque l1 + GPU_TARGET (4 pipes total)
-  assert(h.layers.info.index == vector<uint32_t>({1, 3}));
+  // Tier 1 rejected (8 pipes > 6 cap); Tier 3 selects highest-z opaque l1 + GPU_TARGET (4 pipes total)
+  assert(h.layers.info.index == vector<uint32_t>({1, 4}));
   assert(h.resources.Prepare(&h.ctx, &h.layers) == kErrorNone);
   assert(h.claims() == 4);
   ++cases;
  }
 
- // 7. Tier 2 NV12 priority over Tier 3 RGB in mixed stack (5 layers: NV12 + large opaque RGB + UI)
+ // 6b. Tier 1 Full-stack 6-layer desktop stack (Settings split + Caption + Handle + StatusBar + Taskbar)
+ {
+  Harness h;
+  Layer s_left  = make_rgb(0, 0, 877, 1920, kFormatRGBA8888Ubwc, kBlendingOpaque);
+  Layer s_right = make_rgb(877, 0, 2880, 1920, kFormatRGBA8888Ubwc, kBlendingOpaque);
+  Layer caption = make_rgb(1346, 0, 1534, 68, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer sb      = make_rgb(0, 0, 2880, 68, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer tb      = make_rgb(0, 1602, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer handle  = make_rgb(1346, 0, 1534, 68, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer target  = make_target();
+  h.bind({&s_left, &s_right, &caption, &sb, &tb, &handle}, &target);
+  assert(h.start() == 2);
+  h.next();
+  assert(h.layers.info.index == vector<uint32_t>({0, 1, 2, 3, 4, 5}));
+  assert(h.layers.info.hw_layers.size() == 6);
+  for (uint32_t i = 0; i < 6; ++i)
+   assert(h.layers.info.hw_layers[i].composition == kCompositionSDE);
+  assert(h.resources.Prepare(&h.ctx, &h.layers) == kErrorNone);
+  assert(h.claims() == 6 && h.claims_of(kPipeTypeDMA) == 4 && h.claims_of(kPipeTypeVIG) == 2);
+  for (uint32_t i = 0; i < 6; ++i) assert(h.layers.config[i].left_pipe.z_order == i);
+  ++cases;
+ }
+
+ // 7. Tier 2 NV12 priority over Tier 3 RGB in mixed stack (7 layers: NV12 + large opaque RGB + UI)
  {
   Harness h;
   Layer wp = make_rgb(0, 0, 2880, 1920, kFormatRGBA8888, kBlendingOpaque);
@@ -476,17 +500,19 @@ int main() {
   Layer ui1 = make_rgb(0, 0, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied);
   Layer ui2 = make_rgb(0, 0, 2880, 68, kFormatRGBA8888, kBlendingPremultiplied);
   Layer ui3 = make_rgb(0, 1701, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer ui4 = make_rgb(100, 68, 400, 120, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer ui5 = make_rgb(500, 68, 800, 120, kFormatRGBA8888, kBlendingPremultiplied);
   Layer target = make_target();
-  h.bind({&wp, &nv, &ui1, &ui2, &ui3}, &target);
+  h.bind({&wp, &nv, &ui1, &ui2, &ui3, &ui4, &ui5}, &target);
   assert(h.start() == 2);
   h.next();
-  assert(h.layers.info.index == vector<uint32_t>({1, 5}));
+  assert(h.layers.info.index == vector<uint32_t>({1, 7}));
   assert(h.resources.Prepare(&h.ctx, &h.layers) == kErrorNone);
   assert(h.claims_of(kPipeTypeVIG) == 1 && h.claims_of(kPipeTypeDMA) == 1);
   ++cases;
  }
 
- // 8. Tiny opaque layer (<12.5% display) is skipped by Tier 3 in favor of large opaque app underneath
+ // 8. Tiny opaque layer (<12.5% display) is skipped by Tier 3 in favor of large opaque app underneath (7 layers)
  {
   Harness h;
   Layer app = make_rgb(0, 80, 2073, 1387, kFormatRGBA8888Ubwc, kBlendingOpaque);
@@ -494,11 +520,13 @@ int main() {
   Layer l2 = make_rgb(0, 0, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied); l2.flags.skip = true;
   Layer l3 = make_rgb(0, 0, 2880, 68, kFormatRGBA8888, kBlendingPremultiplied);
   Layer l4 = make_rgb(0, 1701, 2880, 1920, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer l5 = make_rgb(0, 68, 400, 120, kFormatRGBA8888, kBlendingPremultiplied);
+  Layer l6 = make_rgb(400, 68, 800, 120, kFormatRGBA8888, kBlendingPremultiplied);
   Layer target = make_target();
-  h.bind({&app, &tiny_badge, &l2, &l3, &l4}, &target);
+  h.bind({&app, &tiny_badge, &l2, &l3, &l4, &l5, &l6}, &target);
   assert(h.start() == 2);
   h.next();
-  assert(h.layers.info.index == vector<uint32_t>({0, 5}));
+  assert(h.layers.info.index == vector<uint32_t>({0, 7}));
   ++cases;
  }
 

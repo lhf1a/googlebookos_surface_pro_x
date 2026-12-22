@@ -26,6 +26,8 @@ KERNEL_PM_PATCHES = (
     "patches/spx-portable-boot/0015-usb-typec-ucsi-cancel-resume-work-on-suspend.patch",
     "patches/spx-portable-boot/0016-arm64-dts-qcom-sc8180x-spmi-pdc-wake.patch",
     "patches/spx-portable-boot/0019-pmdomain-qcom-rpmhpd-skip-retention-mmcx.patch",
+    "patches/spx-portable-boot/0021-rpmsg-qcom-glink-fast-abort-on-shutdown.patch",
+    "patches/spx-portable-boot/0022-remoteproc-stop-subdevs-on-readonly-crash.patch",
 )
 CAMSS_UNWIND_PATCH = "patches/camera/0007-camss-balanced-s-stream-unwind.patch"
 DPU_VSYNC_DEDUP_PATCH = "patches/sm8350-dpu-vsync-dedup.patch"
@@ -155,6 +157,59 @@ class SlpiFastrpcFreezableTests(unittest.TestCase):
         raw = (KSRC / "drivers/misc/fastrpc.c").read_text()
         transformed = slpi.source_for_fastrpc(raw)
         self.assertIn("TASK_INTERRUPTIBLE | TASK_FREEZABLE", transformed)
+
+
+class SlpiShutdownAbortTests(unittest.TestCase):
+    @unittest.skipUnless(KSRC.is_dir(), "requires local 6.18 reference kernel source")
+    def test_glink_fast_abort_on_shutdown_patch(self):
+        patched = apply_patch_to_temp_file(
+            "drivers/rpmsg/qcom_glink_native.c",
+            "patches/spx-portable-boot/0021-rpmsg-qcom-glink-fast-abort-on-shutdown.patch",
+        )
+        for token in (
+            "#include <linux/reboot.h>",
+            "bool shutting_down;",
+            "struct notifier_block reboot_nb;",
+            "qcom_glink_is_shutting_down",
+            "qcom_glink_abort_edge",
+            "qcom_glink_reboot_notify",
+            "register_reboot_notifier(&glink->reboot_nb);",
+            "unregister_reboot_notifier(&glink->reboot_nb);",
+        ):
+            self.assertIn(token, patched)
+        # Reboot notifier must not proactively poison abort_tx on healthy DSPs.
+        nb_fn = extract_c_function(patched, "qcom_glink_reboot_notify")
+        self.assertNotIn("abort_tx", nb_fn)
+        self.assertIn("SYS_RESTART", nb_fn)
+        self.assertIn("SYS_HALT", nb_fn)
+        self.assertIn("SYS_POWER_OFF", nb_fn)
+        # TX wait must wake on abort_tx / shutdown transition and exit on timeout.
+        tx_fn = extract_c_function(patched, "qcom_glink_tx")
+        self.assertIn("READ_ONCE(glink->abort_tx)", tx_fn)
+        self.assertIn("qcom_glink_abort_edge(glink);", tx_fn)
+        self.assertIn("return -ETIMEDOUT;", tx_fn)
+        # Intent request timeout during shutdown must abort the whole edge.
+        intent_fn = extract_c_function(patched, "qcom_glink_request_intent")
+        self.assertIn("qcom_glink_is_shutting_down(glink)", intent_fn)
+        self.assertIn("qcom_glink_abort_edge(glink);", intent_fn)
+
+    @unittest.skipUnless(KSRC.is_dir(), "requires local 6.18 reference kernel source")
+    def test_remoteproc_readonly_crash_stops_subdevs_patch(self):
+        patch_rel = "patches/spx-portable-boot/0022-remoteproc-stop-subdevs-on-readonly-crash.patch"
+        rproc = apply_patch_to_temp_file("drivers/remoteproc/remoteproc_core.c", patch_rel)
+        qcom = apply_patch_to_temp_file("drivers/remoteproc/qcom_common.c", patch_rel)
+        crash_fn = extract_c_function(rproc, "rproc_crash_handler_work")
+        self.assertIn("if (rproc->recovery_disabled && rproc->sysfs_read_only)", crash_fn)
+        self.assertIn("rproc_stop_subdevices(rproc, true);", crash_fn)
+        self.assertIn("rproc_unprepare_subdevices(rproc);", crash_fn)
+        self.assertIn(
+            "if (crashed && rproc->recovery_disabled && rproc->sysfs_read_only)",
+            rproc,
+        )
+        glink_stop = extract_c_function(qcom, "glink_subdev_stop")
+        smd_stop = extract_c_function(qcom, "smd_subdev_stop")
+        self.assertIn("if (!glink->edge)", glink_stop)
+        self.assertIn("if (!smd->edge)", smd_stop)
 
 
 class SpiHidResumeIrqTests(unittest.TestCase):

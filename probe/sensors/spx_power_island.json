@@ -1,0 +1,14 @@
+{
+  "config": {},
+  "power": {
+    "owner": "power_sensor",
+    ".island": {
+      "owner": "power_sensor",
+      "enable_island": {
+        "type": "int",
+        "ver": "0",
+        "data": "0"
+      }
+    }
+  }
+}

@@ -365,7 +365,9 @@ std::map<std::string, int> disableDelayMs;
 std::map<std::string, uint32_t> lastBatchUs;
 std::map<std::string, int> flushCounts;
 std::map<std::string, int> samplesPerBatch;
+std::map<std::string, int64_t> timestampOffsetNs;
 std::set<std::string> silent;
+std::atomic<bool> simulateWake{false};
 std::atomic<bool> inDisable{false};
 }
 
@@ -441,15 +443,24 @@ int SscSensor::read(SscSample& sample, int) {
   sample.timestamp = bootTime();
   return 1;
 }
-int SscSensor::readBatch(std::vector<SscSample>& out, int, int) {
+int SscSensor::readBatch(std::vector<SscSample>& out, int, int wakeFd) {
   out.clear();
   if (fd < 0) return -1;
+  if (mock_ssc::simulateWake.exchange(false)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    if (wakeFd >= 0) {
+      uint64_t one = 1;
+      ssize_t wr = ::write(wakeFd, &one, sizeof(one));
+      (void)wr;
+    }
+    return 0;
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   std::lock_guard lk(mock_ssc::mu);
   if (mock_ssc::silent.count(type)) return 0;
   int n = mock_ssc::samplesPerBatch[type];
   if (n <= 0) n = 1;
-  int64_t baseTs = bootTime();
+  int64_t baseTs = bootTime() + mock_ssc::timestampOffsetNs[type];
   for (int i = 0; i < n; i++) {
     SscSample sample{};
     sample.xyz = mock_ssc::sampleValues[type];
@@ -513,16 +524,17 @@ int main() {
     auto list = listSensors(hal);
     assert(list.size() == 3);
     assert(list[0].sensorHandle == 1 && list[0].type == v2::SensorType::ACCELEROMETER);
-    assert(list[0].fifoReservedEventCount == 64 && list[0].fifoMaxEventCount == 256);
+    assert(list[0].fifoReservedEventCount == 0 && list[0].fifoMaxEventCount == 0);
     assert(list[1].sensorHandle == 3 && list[1].type == v2::SensorType::GYROSCOPE);
-    assert(list[1].fifoReservedEventCount == 64 && list[1].fifoMaxEventCount == 256);
+    assert(list[1].fifoReservedEventCount == 0 && list[1].fifoMaxEventCount == 0);
     assert(list[2].sensorHandle == 4 && list[2].type == v2::SensorType::MAGNETIC_FIELD);
-    assert(list[2].fifoReservedEventCount == 64 && list[2].fifoMaxEventCount == 256);
-    // Pure helper checks for SLPI batching and ALS steady-light backoff.
+    assert(list[2].fifoReservedEventCount == 0 && list[2].fifoMaxEventCount == 0);
+    // Pure helper checks: SSC batch_spec is disabled (returns 0) because qcslpi8180.mbn
+    // crashes on the 2 s batch timer; ALS steady-light backoff stays enabled.
     assert(computeSscBatchUs(20000000, 0, 26.f) == 0);
-    assert(computeSscBatchUs(100000000, 0, 26.f) == 95000);
-    assert(computeSscBatchUs(66667000, 100000000, 26.f) == 100000);
-    assert(computeSscBatchUs(200000000, 2000000000, 26.f) == 2000000);
+    assert(computeSscBatchUs(100000000, 0, 26.f) == 0);
+    assert(computeSscBatchUs(66667000, 100000000, 26.f) == 0);
+    assert(computeSscBatchUs(200000000, 2000000000, 26.f) == 0);
     assert(computeLightPollDelayNs(250000000, 0) == 500000000);
     assert(computeLightPollDelayNs(250000000, 3) == 1000000000);
     assert(computeLightPollDelayNs(250000000, 6) == 2000000000);
@@ -570,12 +582,15 @@ int main() {
     }
 
     // Re-activating accel reuses the already-open QRTR connection without reopening/closing.
+    // Even with FaceDownDetector's 2 s batching request, batchPeriodUs sent to SLPI MUST stay 0.
+    assert(hal.batch(1, 200000000, 2000000000) == v1::Result::OK);
     assert(hal.activate(1, true) == v1::Result::OK);
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
     assert(hal.activate(1, false) == v1::Result::OK);
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
     {
       std::lock_guard lk(mock_ssc::mu);
+      assert(mock_ssc::lastBatchUs["accel"] == 0);
       assert(mock_ssc::openCounts["accel"] == 1);
       assert(mock_ssc::disableCounts["accel"] == 2);
       assert(mock_ssc::closeCounts["accel"] == 0);
@@ -663,7 +678,9 @@ int main() {
       assert(mock_ssc::disableCounts["accel"] == 0);
     }
   }
-  // Case 5: Non-zero batch latency propagates to SLPI configure(), batches multiple samples in one postEvents(), and flush() invokes SLPI flush.
+  // Case 5: Non-zero batch latency is clamped to batchUs=0 (safe continuous mode;
+  // qcslpi8180.mbn crashes on the 2 s batch timer), never calls SLPI flush,
+  // still delivers multiple samples in one postEvents(), and completes Android flush().
   {
     std::ofstream st(""" + json.dumps(str(rproc/"state")) + r""");
     st << "attached\n";
@@ -687,8 +704,8 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     {
       std::lock_guard lk(mock_ssc::mu);
-      assert(mock_ssc::lastBatchUs["accel"] == 2000000);
-      assert(mock_ssc::flushCounts["accel"] >= 1);
+      assert(mock_ssc::lastBatchUs["accel"] == 0);
+      assert(mock_ssc::flushCounts["accel"] == 0);
       mock_ssc::samplesPerBatch.clear();
     }
     {
@@ -743,6 +760,66 @@ int main() {
     assert(hal.activate(1, false) == v1::Result::OK);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
+  // Case 7: control wakeup returning 0 past the stall threshold does NOT tear
+  // down an active stream, and stall rebuild resets lastSent so earlier
+  // timestamps emitted after recovery are still delivered.
+  {
+    std::ofstream st(""" + json.dumps(str(rproc/"state")) + r""");
+    st << "attached\n";
+  }
+  {
+    std::lock_guard lk(mock_ssc::mu);
+    mock_ssc::probeResults = {{"gyro", spx::SscProbeResult::Found}, {"mag", spx::SscProbeResult::Found}};
+    mock_ssc::openOk = {{"accel", true}, {"gyro", true}, {"mag", true}};
+    mock_ssc::openCounts.clear();
+    mock_ssc::closeCounts.clear();
+    mock_ssc::quiesceCloseCounts.clear();
+    mock_ssc::disableCounts.clear();
+    mock_ssc::samplesPerBatch.clear();
+    mock_ssc::timestampOffsetNs = {{"accel", 60000000000LL}};
+    mock_ssc::silent.clear();
+    mock_ssc::simulateWake = false;
+  }
+  {
+    SurfaceSensors hal;
+    TestCallback cb;
+    assert(hal.initialize(&cb) == v1::Result::OK);
+    assert(hal.batch(1, 40000000, 0) == v1::Result::OK);
+    assert(hal.activate(1, true) == v1::Result::OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    {
+      std::lock_guard lk(cb.mu);
+      assert(cb.counts[1] > 0);
+    }
+    mock_ssc::simulateWake = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(320));
+    {
+      std::lock_guard lk(mock_ssc::mu);
+      assert(mock_ssc::openCounts["accel"] == 1);
+      assert(mock_ssc::closeCounts["accel"] == 0);
+      mock_ssc::timestampOffsetNs.clear();
+      mock_ssc::silent = {{"accel"}};
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    int countBeforeResume = 0;
+    {
+      std::lock_guard lk(mock_ssc::mu);
+      assert(mock_ssc::openCounts["accel"] >= 2);
+      assert(mock_ssc::closeCounts["accel"] >= 1);
+      mock_ssc::silent.clear();
+    }
+    {
+      std::lock_guard lk(cb.mu);
+      countBeforeResume = cb.counts[1];
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    {
+      std::lock_guard lk(cb.mu);
+      assert(cb.counts[1] > countBeforeResume);
+    }
+    assert(hal.activate(1, false) == v1::Result::OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
   return 0;
 }
 """
@@ -750,6 +827,69 @@ int main() {
             subprocess.run(flags + [str(root/"driver.cpp"), str(ROOT/"probe/sensors/spx-lux.cpp"),
                                     "-pthread", "-o", str(root/"driver")], check=True)
             subprocess.run([str(root/"driver")], check=True)
+
+    def test_ssc_configure_timeout_still_quiesces_on_close(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Compile with private->public only for white-box state injection in the temp test.
+            wb = r"""
+#include <linux/qrtr.h>
+#include <sys/socket.h>
+#include <cassert>
+#include <cstring>
+#include <vector>
+#define private public
+#include """ + json.dumps(str(ROOT/"probe/sensors/spx-ssc.h")) + r"""
+#undef private
+#include """ + json.dumps(str(ROOT/"probe/sensors/spx-ssc.cpp")) + r"""
+
+static std::vector<std::vector<uint8_t>> sentPackets;
+extern "C" ssize_t __wrap_sendto(int, const void* buf, size_t len, int,
+                                 const struct sockaddr*, socklen_t) {
+  const auto* p = static_cast<const uint8_t*>(buf);
+  sentPackets.emplace_back(p, p + len);
+  return ssize_t(len);
+}
+
+static uint32_t msgIdFromPacket(const std::vector<uint8_t>& pkt) {
+  assert(pkt.size() >= 12);
+  uint16_t pbLen = spx::u16(pkt.data() + 10);
+  spx::Bytes pb(pkt.begin() + 12, pkt.begin() + 12 + pbLen);
+  std::vector<spx::Field> fields;
+  assert(spx::parse(pb, fields));
+  auto mid = spx::find(fields, 2, 5);
+  assert(mid);
+  return uint32_t(mid->value);
+}
+
+int main() {
+  int sv[2] = {-1, -1};
+  assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, sv) == 0);
+  {
+    spx::SscSensor s("gyro");
+    s.fd = sv[0];
+    s.node = 7;
+    s.port = 4001;
+    s.localNode = 1;
+    s.uid = spx::suidServiceUid();
+    // configure() sends STD_SENSOR_CONFIG (513) and times out waiting for ACK.
+    assert(!s.configure(26.f, 0, 20));
+    assert(s.streaming);
+    assert(sentPackets.size() == 1);
+    assert(msgIdFromPacket(sentPackets[0]) == spx::kSscMsgStdSensorConfig);
+    // close(true) MUST still send CLIENT_DISABLE_REQ (10) instead of raw close.
+    s.close(true);
+    assert(sentPackets.size() == 2);
+    assert(msgIdFromPacket(sentPackets[1]) == spx::kSscMsgClientDisableReq);
+  }
+  ::close(sv[1]);
+  return 0;
+}
+"""
+            (root/"wb.cpp").write_text(wb)
+            subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-Wl,--wrap=sendto", str(root/"wb.cpp"), "-o", str(root/"wb")], check=True)
+            subprocess.run([str(root/"wb")], check=True)
 
 
 if __name__=="__main__": unittest.main()

@@ -40,6 +40,9 @@ class Phase2PerfWiringTest(unittest.TestCase):
         props = bodies[prop_key].decode()
         self.assertIn("debug.sf.disable_client_composition_cache=0", props)
         self.assertNotIn("debug.sf.disable_client_composition_cache=1", props)
+        self.assertIn("debug.sf.use_phase_offsets_as_durations=1", props)
+        for key, val in full_image.HYBRID_UPSERT_PROPS:
+            self.assertIn(f"{key}={val}", props)
         self.assertFalse(report["mesa_perf_applied"])
         self.assertFalse(report["sdm_perf_applied"])
 
@@ -91,13 +94,24 @@ class Phase2PerfWiringTest(unittest.TestCase):
             needed = subprocess.check_output(["patchelf", "--print-needed", str(p)], text=True).splitlines()
             self.assertIn("libsq2_sdm_backlight.so", needed)
 
-        # 3. Verify SurfaceFlinger client composition cache enabled
+        # 3. Verify SurfaceFlinger client composition cache and P0/P1 props enabled
         props = bodies["etc/googlebook-security/build.prop"].decode()
         self.assertIn("debug.sf.disable_client_composition_cache=0", props)
         self.assertNotIn("debug.sf.disable_client_composition_cache=1", props)
+        self.assertIn("debug.sf.use_phase_offsets_as_durations=1", props)
+        for key, val in full_image.HYBRID_UPSERT_PROPS:
+            self.assertIn(f"{key}={val}", props)
 
-        # 4. Verify INSTALLED_SHA256SUMS matches every payload byte
+        # 4. Verify display init .rc overrides are synced and INSTALLED_SHA256SUMS matches every payload byte
         qti = "etc/sq2-qti-system"
+        for rc_rel, src_rel in (
+            ("etc/init/hwc3-drm.rc", "configs/sq2-qti-system-composer.rc"),
+            ("etc/init/vendor.qti.hardware.display.allocator-service.rc", "configs/sq2-qti-system-allocator.rc"),
+        ):
+            self.assertEqual(
+                bodies[f"{qti}/root/{rc_rel}"],
+                (ROOT / src_rel).read_bytes().replace(b"\r\n", b"\n"),
+            )
         for line in bodies[f"{qti}/INSTALLED_SHA256SUMS"].decode().splitlines():
             digest, rel = line.split(None, 1)
             self.assertEqual(hashlib.sha256(bodies[f"{qti}/root/{rel}"]).hexdigest(), digest)

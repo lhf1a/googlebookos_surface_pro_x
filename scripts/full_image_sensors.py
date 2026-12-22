@@ -5,6 +5,7 @@ from disk_image import module, require
 from kernel_baseline import ROOT, policy
 
 FIRMWARE = 'firmware/qcom/msft/surface/pro-x/qcslpi8180.mbn'
+POWER_ISLAND_CONFIG = 'etc/spx-sensors/rpc-root/sensors/config/spx_power_island.json'
 FILES = ('modules/spx-tcs3430.ko', 'modules/spx-slpi-pas.ko', 'modules/fastrpc.ko',
          'sensors.spx.so', 'spx-sensors-overlay.apk', 'hexagonrpcd',
          'spx-tcs3430-golden.bin', 'qebspilaa64.efi', FIRMWARE)
@@ -77,6 +78,9 @@ def install(records, bodies, files, new_record):
     for source,target in payload_paths(files).items():
         bodies[target]=files[source]
         records[target]=new_record(0o100755 if source=="hexagonrpcd" else 0o100644)
+    if "config/spx_power_island.json" not in files:
+        bodies[POWER_ISLAND_CONFIG]=(ROOT/"probe/sensors/spx_power_island.json").read_bytes()
+        records[POWER_ISLAND_CONFIG]=new_record(0o100644)
     for name in ("spx-sensors-boot", "spx-sensors-stage"):
         bodies["bin/"+name]=(ROOT/"probe/sensors"/name).read_bytes()
         records["bin/"+name]=new_record(0o100755)

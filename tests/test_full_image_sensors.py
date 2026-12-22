@@ -45,14 +45,19 @@ class SensorAssembly(unittest.TestCase):
             self.assertNotIn(b'settings put',result['bin/spx-sensors-stage'])
             self.assertEqual(result['bin/spx-sensors-boot'],(ROOT/'probe/sensors/spx-sensors-boot').read_bytes())
             self.assertEqual(result['bin/spx-sensors-stage'],(ROOT/'probe/sensors/spx-sensors-stage').read_bytes())
+            self.assertEqual(result[sensors.POWER_ISLAND_CONFIG],(ROOT/'probe/sensors/spx_power_island.json').read_bytes())
+            island_cfg=json.loads(result[sensors.POWER_ISLAND_CONFIG])
+            self.assertEqual(island_cfg['config'],{})
+            self.assertEqual(island_cfg['power']['.island']['enable_island']['data'],'0')
             before=dict(result);sensors.install(records,result,files,image.new_record);self.assertEqual(before,result)
             self.assertFalse(any('subhal-test' in name or 'ssc-debug' in name for name in result))
-    def test_rpcd_shutdown_watcher(self):
+    def test_rpcd_launch_no_polling_and_valid_shell(self):
         for name in ('spx-sensors-boot','spx-sensors-stage'):
             path=ROOT/'probe/sensors'/name
             text=path.read_text()
-            self.assertIn('/newroot/system/bin/getprop sys.powerctl',text)
             self.assertIn('spx-sensor-rpcd',text)
+            self.assertNotIn('/newroot/system/bin/getprop',text)
+            self.assertNotIn('sys.powerctl',text)
             subprocess.run(['sh','-n',str(path)],check=True)
 
     def test_fresh_kernel_build_replaces_all_three_modules(self):

@@ -27,6 +27,9 @@ if [ "${SQ2_POWER_TUNE_SKIP_BOOT_WAIT:-0}" != 1 ]; then
 fi
 
 sys_root="${SQ2_SYS_ROOT:-/sys}"
+proc_root="${SQ2_PROC_ROOT:-/proc}"
+run_root="${SQ2_RUN_ROOT:-/run}"
+data_root="${SQ2_DATA_ROOT:-/proc/1/root/data}"
 
 tune_nvme_apst() {
     case "$cmdline" in
@@ -123,5 +126,161 @@ tune_usb_host_rpm() {
     done
 }
 
+tune_rt_uclamp() {
+    case "$cmdline" in
+        *" sq2.rt_uclamp=0 "*)
+            echo "RT_UCLAMP_DISABLED_BY_CMDLINE"
+            return 0
+            ;;
+    esac
+    target="${SQ2_RT_UCLAMP_MIN:-384}"
+    case "$target" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    [ "$target" -le 1024 ] || return 0
+    node="$proc_root/sys/kernel/sched_util_clamp_min_rt_default"
+    [ -w "$node" ] || return 0
+    if printf "%s\n" "$target" > "$node" 2>/dev/null; then
+        echo "RT_UCLAMP_MIN_SET:$target"
+    else
+        echo "RT_UCLAMP_MIN_SKIPPED"
+    fi
+}
+
+tune_gpu_devfreq_polling() {
+    case "$cmdline" in
+        *" sq2.gpu_poll=0 "*)
+            echo "GPU_POLL_DISABLED_BY_CMDLINE"
+            return 0
+            ;;
+    esac
+    target="${SQ2_GPU_POLL_MS:-10}"
+    case "$target" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    [ "$target" -gt 0 ] || return 0
+    for dev in "$sys_root"/class/devfreq/*.gpu; do
+        [ -d "$dev" ] || continue
+        poll="$dev/polling_interval"
+        [ -w "$poll" ] || continue
+        if printf "%s\n" "$target" > "$poll" 2>/dev/null; then
+            echo "GPU_POLL_MS_SET:${dev##*/}:$target"
+        else
+            echo "GPU_POLL_MS_SKIPPED:${dev##*/}"
+        fi
+    done
+}
+
+find_spi_controller_name() {
+    hidraw_path=""
+    if [ -r "$run_root/iptsd-hidraw" ]; then
+        hidraw_path="$(tr -d "\r\n " < "$run_root/iptsd-hidraw" 2>/dev/null || true)"
+    fi
+    if [ -n "$hidraw_path" ]; then
+        hidraw_name="${hidraw_path##*/}"
+        dev_link="$sys_root/class/hidraw/$hidraw_name/device"
+        if [ -e "$dev_link" ]; then
+            ancestor="$(readlink -f "$dev_link" 2>/dev/null || true)"
+            while [ -n "$ancestor" ] && [ "$ancestor" != "/" ]; do
+                base="${ancestor##*/}"
+                case "$base" in
+                    spi[0-9]*)
+                        case "$base" in
+                            *.*) ;;
+                            *) printf "%s\n" "$base"; return 0 ;;
+                        esac
+                        ;;
+                esac
+                ancestor="${ancestor%/*}"
+            done
+        fi
+    fi
+    printf "spi0\n"
+}
+
+tune_spi_touch_prio() {
+    case "$cmdline" in
+        *" sq2.touch_prio=0 "*)
+            echo "TOUCH_PRIO_DISABLED_BY_CMDLINE"
+            return 0
+            ;;
+    esac
+    target_nice="${SQ2_TOUCH_NICE:--10}"
+    case "$target_nice" in
+        -[0-9]|-[0-9][0-9]|[0-9]|[0-9][0-9]) ;;
+        *) return 0 ;;
+    esac
+    command -v renice >/dev/null 2>&1 || return 0
+    spi_name="$(find_spi_controller_name)"
+    for pdir in "$proc_root"/[0-9]*; do
+        [ -r "$pdir/comm" ] || continue
+        comm="$(tr -d "\r\n" < "$pdir/comm" 2>/dev/null || true)"
+        if [ "$comm" = "$spi_name" ]; then
+            pid="${pdir##*/}"
+            if renice -n "$target_nice" "$pid" >/dev/null 2>&1; then
+                echo "SPI_PRIO_SET:${spi_name}:${pid}:${target_nice}"
+            else
+                echo "SPI_PRIO_SKIPPED:${spi_name}:${pid}"
+            fi
+        fi
+    done
+    if [ -r "$run_root/iptsd.pid" ]; then
+        ipid="$(tr -d "\r\n " < "$run_root/iptsd.pid" 2>/dev/null || true)"
+        case "$ipid" in
+            ""|*[!0-9]*) ;;
+            *)
+                if [ -d "$proc_root/$ipid" ]; then
+                    if renice -n "$target_nice" "$ipid" >/dev/null 2>&1; then
+                        echo "IPTSD_PRIO_SET:${ipid}:${target_nice}"
+                    else
+                        echo "IPTSD_PRIO_SKIPPED:${ipid}"
+                    fi
+                fi
+                ;;
+        esac
+    fi
+}
+
+tune_desktop_dexopt() {
+    case "$cmdline" in
+        *" sq2.desktop_dexopt=0 "*)
+            echo "DESKTOP_DEXOPT_DISABLED_BY_CMDLINE"
+            return 0
+            ;;
+    esac
+    [ "${SQ2_POWER_TUNE_SKIP_DEXOPT:-0}" != 1 ] || return 0
+    build_id="$(android getprop ro.build.display.id 2>/dev/null | tr -cd "A-Za-z0-9._-" || true)"
+    [ -n "$build_id" ] || return 0
+    stamp_dir="$data_root/vendor/spx-power-tune"
+    stamp="$stamp_dir/dexopt-v2-done-$build_id"
+    [ ! -f "$stamp" ] || return 0
+    all_ok=1
+    for pkg in com.android.systemui com.google.android.apps.nexuslauncher com.android.settings com.google.android.documentsui; do
+        dump="$(android dumpsys package "$pkg" 2>/dev/null || true)"
+        [ -n "$dump" ] || { all_ok=0; continue; }
+        if printf "%s\n" "$dump" | grep -q "Unable to find"; then
+            echo "DESKTOP_DEXOPT_ABSENT:$pkg"
+        elif printf "%s\n" "$dump" | grep -q "\[status=verify\]"; then
+            if android cmd package compile -m speed-profile "$pkg" >/dev/null 2>&1; then
+                echo "DESKTOP_DEXOPT_OK:$pkg"
+            else
+                echo "DESKTOP_DEXOPT_FAILED:$pkg"
+                all_ok=0
+            fi
+        else
+            echo "DESKTOP_DEXOPT_SKIP:$pkg"
+        fi
+    done
+    if [ "$all_ok" = 1 ]; then
+        mkdir -p "$stamp_dir"
+        printf "%s\n" "$build_id" > "$stamp.tmp"
+        mv "$stamp.tmp" "$stamp"
+    fi
+}
+
 tune_nvme_apst
 tune_usb_host_rpm
+tune_rt_uclamp
+tune_gpu_devfreq_polling
+tune_spi_touch_prio
+tune_desktop_dexopt

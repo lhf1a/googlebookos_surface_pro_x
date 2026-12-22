@@ -65,6 +65,9 @@ echo "$!" > /run/iptsd.pid
 sleep 4
 if ! kill -0 "$(cat /run/iptsd.pid)" 2>/dev/null; then echo IPTSD_EXITED >> /logs/touch-service.txt;exit 1;fi
 echo "IPTSD_RUNNING device=$selected" >> /logs/touch-service.txt
+if command -v renice >/dev/null 2>&1; then
+    renice -n -10 "$(cat /run/iptsd.pid)" 2>/dev/null || true
+fi
 if [ -x /proc/1/root/system/bin/getprop ] && command -v refresh-iptsd-input-nodes >/dev/null 2>&1; then
     refresh-iptsd-input-nodes >> /logs/touch-service.txt 2>&1 || exit $?
 fi

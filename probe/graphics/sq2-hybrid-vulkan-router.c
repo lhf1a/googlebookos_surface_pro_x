@@ -53,6 +53,8 @@ static void sq2_host_log(const char *level, const char *fmt, ...) {
 #define SQ2_HARDWARE_DEVICE_TAG SQ2_MAKE_TAG('H', 'W', 'D', 'T')
 #define SQ2_HARDWARE_HAL_API_VERSION 0x0100u
 #define SQ2_HWVULKAN_MODULE_API_VERSION_0_1 0x0001u
+#define SQ2_HWVULKAN_DEVICE_API_VERSION_0_1 0x00010000u
+#define SQ2_VK_ERROR_INITIALIZATION_FAILED (-3)
 #define SQ2_HWVULKAN_HARDWARE_MODULE_ID "vulkan"
 #define SQ2_HWVULKAN_DEVICE_0 "vk0"
 #define HAL_MODULE_INFO_SYM HMI
@@ -593,7 +595,7 @@ EXPORT int sq2_vk_evaluate_policy(const struct sq2_vk_eval_input *in,
     }
     /* Priority 3: Zygote / USAP guard */
     if (is_zygote) {
-        out->backend = SQ2_VK_BACKEND_TURNIP;
+        out->backend = SQ2_VK_BACKEND_QCOM;
         out->cacheable = 0;
         snprintf(out->reason, sizeof(out->reason), "guard:zygote");
         return 0;
@@ -800,10 +802,240 @@ static pid_t g_cached_pid = -1;
 static void *g_cached_dl = NULL;
 static const sq2_hw_module_t *g_cached_module = NULL;
 static const char *g_cached_path = NULL;
+static sq2_hwvulkan_device_t *g_cached_proxy_vk = NULL;
 static struct sq2_vk_decision g_cached_decision;
+static void *g_backend_dl[2] = {NULL, NULL};
+static const sq2_hw_module_t *g_backend_module[2] = {NULL, NULL};
+static sq2_hwvulkan_device_t *g_backend_vk[2] = {NULL, NULL};
 
 static int router_open(const sq2_hw_module_t *module, const char *id,
                        sq2_hw_device_t **device);
+static const char *backend_library_path(int backend);
+static int validate_target_module(const sq2_hw_module_t *target, const char *path);
+static int evaluate_current_process(struct sq2_vk_decision *out,
+                                    char *proc_out, size_t proc_sz);
+
+typedef int32_t (*sq2_vk_enum_ext_fn_t)(const char *layer, uint32_t *count, void *props);
+typedef int32_t (*sq2_vk_create_inst_fn_t)(const void *info, const void *alloc, void **inst);
+typedef void *(*sq2_vk_gipa_fn_t)(void *inst, const char *name);
+
+static sq2_hwvulkan_device_t *resolve_backend_device(struct sq2_vk_decision *out_dec,
+                                                     const char **out_path,
+                                                     int *out_rc) {
+    pid_t pid = getpid();
+    const sq2_hw_module_t *target = NULL;
+    const char *target_path = NULL;
+    struct sq2_vk_decision decision;
+    char proc[256] = {0};
+
+    pthread_mutex_lock(&g_mutex);
+    if (g_cached_proxy_vk != NULL && g_cached_pid == pid) {
+        sq2_hwvulkan_device_t *cached = g_cached_proxy_vk;
+        if (out_dec) {
+            *out_dec = g_cached_decision;
+        }
+        if (out_path) {
+            *out_path = g_cached_path;
+        }
+        pthread_mutex_unlock(&g_mutex);
+        if (out_rc) {
+            *out_rc = 0;
+        }
+        return cached;
+    }
+    if (g_cached_module != NULL && g_cached_pid == pid) {
+        target = g_cached_module;
+        target_path = g_cached_path;
+        decision = g_cached_decision;
+    }
+    pthread_mutex_unlock(&g_mutex);
+
+    void *handle = NULL;
+    if (target == NULL) {
+        if (evaluate_current_process(&decision, proc, sizeof(proc)) != 0) {
+            if (out_rc) {
+                *out_rc = -ENODEV;
+            }
+            return NULL;
+        }
+        target_path = backend_library_path(decision.backend);
+        SQ2_LOGI("SELECT pkg=%s proc=%s uid=%u type=%s backend=%s path=%s reason=%s",
+                 decision.package_name[0] ? decision.package_name : "(empty)",
+                 proc[0] ? proc : "(empty)",
+                 (unsigned)getuid(),
+                 sq2_vk_type_name(decision.app_type),
+                 backend_name(decision.backend),
+                 target_path,
+                 decision.reason);
+
+        handle = dlopen(target_path, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            const char *err = dlerror();
+            SQ2_LOGE("FAIL dlopen %s: %s", target_path, err ? err : "(unknown)");
+            if (out_rc) {
+                *out_rc = -ENODEV;
+            }
+            return NULL;
+        }
+        const sq2_hw_module_t *loaded =
+            (const sq2_hw_module_t *)dlsym(handle, "HMI");
+        int valid = validate_target_module(loaded, target_path);
+        if (valid != 0) {
+            dlclose(handle);
+            if (out_rc) {
+                *out_rc = valid;
+            }
+            return NULL;
+        }
+        target = loaded;
+    }
+
+    int bidx = (decision.backend == SQ2_VK_BACKEND_QCOM) ? 1 : 0;
+    sq2_hwvulkan_device_t *vk = NULL;
+    pthread_mutex_lock(&g_mutex);
+    if (g_backend_vk[bidx] != NULL && g_backend_module[bidx] == target) {
+        /* Reuse an already-open HAL device for this backend (e.g. inherited across
+         * Zygote fork). vulkan.qti-policy.so allows only one live open() and returns
+         * -EBUSY on a second open(). */
+        vk = g_backend_vk[bidx];
+    }
+    pthread_mutex_unlock(&g_mutex);
+
+    if (vk == NULL) {
+        sq2_hw_device_t *raw_dev = NULL;
+        int rc = target->methods->open(target, SQ2_HWVULKAN_DEVICE_0, &raw_dev);
+        if (rc != 0 || !raw_dev) {
+            SQ2_LOGE("FAIL delegate open path=%s result=%d", target_path, rc);
+            if (handle && decision.cacheable) {
+                dlclose(handle);
+            }
+            if (out_rc) {
+                *out_rc = rc != 0 ? rc : -ENODEV;
+            }
+            return NULL;
+        }
+
+        vk = (sq2_hwvulkan_device_t *)raw_dev;
+        if (vk->common.tag != SQ2_HARDWARE_DEVICE_TAG ||
+            !vk->EnumerateInstanceExtensionProperties ||
+            !vk->CreateInstance || !vk->GetInstanceProcAddr) {
+            SQ2_LOGE("FAIL invalid delegate hwvulkan_device_t at %s", target_path);
+            if (vk->common.close) {
+                vk->common.close(&vk->common);
+            }
+            if (handle && decision.cacheable) {
+                dlclose(handle);
+            }
+            if (out_rc) {
+                *out_rc = -ENODEV;
+            }
+            return NULL;
+        }
+
+        pthread_mutex_lock(&g_mutex);
+        if (g_backend_vk[bidx] == NULL) {
+            g_backend_dl[bidx] = handle;
+            (void)g_backend_dl[bidx];
+            g_backend_module[bidx] = target;
+            g_backend_vk[bidx] = vk;
+        }
+        pthread_mutex_unlock(&g_mutex);
+    }
+
+    if (decision.cacheable) {
+        pthread_mutex_lock(&g_mutex);
+        if (g_cached_proxy_vk != NULL && g_cached_pid == pid) {
+            if (vk->common.close) {
+                vk->common.close(&vk->common);
+            }
+            vk = g_cached_proxy_vk;
+            target_path = g_cached_path;
+            decision = g_cached_decision;
+        } else {
+            /* Do not dlclose stale pre-fork handle if any device survived. */
+            if (handle) {
+                g_cached_dl = handle;
+                (void)g_cached_dl;
+            }
+            g_cached_module = target;
+            g_cached_path = target_path;
+            g_cached_decision = decision;
+            g_cached_proxy_vk = vk;
+            g_cached_pid = pid;
+        }
+        pthread_mutex_unlock(&g_mutex);
+    }
+
+    SQ2_LOGI("OPEN_OK backend=%s path=%s", backend_name(decision.backend), target_path);
+    if (out_dec) {
+        *out_dec = decision;
+    }
+    if (out_path) {
+        *out_path = target_path;
+    }
+    if (out_rc) {
+        *out_rc = 0;
+    }
+    return vk;
+}
+
+static int proxy_close(sq2_hw_device_t *device) {
+    (void)device;
+    return 0;
+}
+
+static int32_t proxy_enum_inst_ext(const char *layer, uint32_t *count, void *props) {
+    sq2_hwvulkan_device_t *vk = resolve_backend_device(NULL, NULL, NULL);
+    if (!vk) {
+        return SQ2_VK_ERROR_INITIALIZATION_FAILED;
+    }
+    sq2_vk_enum_ext_fn_t fn = (sq2_vk_enum_ext_fn_t)vk->EnumerateInstanceExtensionProperties;
+    return fn(layer, count, props);
+}
+
+static int32_t proxy_create_instance(const void *info, const void *alloc, void **inst) {
+    sq2_hwvulkan_device_t *vk = resolve_backend_device(NULL, NULL, NULL);
+    if (!vk) {
+        return SQ2_VK_ERROR_INITIALIZATION_FAILED;
+    }
+    sq2_vk_create_inst_fn_t fn = (sq2_vk_create_inst_fn_t)vk->CreateInstance;
+    return fn(info, alloc, inst);
+}
+
+static void *proxy_get_instance_proc_addr(void *inst, const char *name) {
+    if (!name) {
+        return NULL;
+    }
+    if (inst == NULL) {
+        if (strcmp(name, "vkCreateInstance") == 0) {
+            return (void *)proxy_create_instance;
+        }
+        if (strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
+            return (void *)proxy_enum_inst_ext;
+        }
+        if (strcmp(name, "vkGetInstanceProcAddr") == 0) {
+            return (void *)proxy_get_instance_proc_addr;
+        }
+    }
+    sq2_hwvulkan_device_t *vk = resolve_backend_device(NULL, NULL, NULL);
+    if (!vk) {
+        return NULL;
+    }
+    sq2_vk_gipa_fn_t fn = (sq2_vk_gipa_fn_t)vk->GetInstanceProcAddr;
+    return fn(inst, name);
+}
+
+static sq2_hwvulkan_device_t g_zygote_proxy_vk = {
+    .common = {
+        .tag = SQ2_HARDWARE_DEVICE_TAG,
+        .version = SQ2_HWVULKAN_DEVICE_API_VERSION_0_1,
+        .module = &HAL_MODULE_INFO_SYM.common,
+        .close = proxy_close,
+    },
+    .EnumerateInstanceExtensionProperties = proxy_enum_inst_ext,
+    .CreateInstance = proxy_create_instance,
+    .GetInstanceProcAddr = proxy_get_instance_proc_addr,
+};
 
 static const char *backend_library_path(int backend) {
 #ifndef __ANDROID__
@@ -979,89 +1211,40 @@ static int router_open(const sq2_hw_module_t *module, const char *id,
     *device = NULL;
 
     pid_t pid = getpid();
-    const sq2_hw_module_t *target = NULL;
-    const char *target_path = NULL;
     struct sq2_vk_decision decision;
     char proc[256] = {0};
 
     pthread_mutex_lock(&g_mutex);
-    if (g_cached_module != NULL && g_cached_pid == pid) {
-        target = g_cached_module;
-        target_path = g_cached_path;
-        decision = g_cached_decision;
-        pthread_mutex_unlock(&g_mutex);
-    } else {
-        pthread_mutex_unlock(&g_mutex);
+    int have_cached = (g_cached_proxy_vk != NULL && g_cached_pid == pid) ||
+                      (g_cached_module != NULL && g_cached_pid == pid);
+    pthread_mutex_unlock(&g_mutex);
+
+    if (!have_cached) {
         if (evaluate_current_process(&decision, proc, sizeof(proc)) != 0) {
             return -ENODEV;
         }
-        target_path = backend_library_path(decision.backend);
-        SQ2_LOGI("SELECT pkg=%s proc=%s uid=%u type=%s backend=%s path=%s reason=%s",
-                 decision.package_name[0] ? decision.package_name : "(empty)",
-                 proc[0] ? proc : "(empty)",
-                 (unsigned)getuid(),
-                 sq2_vk_type_name(decision.app_type),
-                 backend_name(decision.backend),
-                 target_path,
-                 decision.reason);
-
-        void *handle = dlopen(target_path, RTLD_NOW | RTLD_LOCAL);
-        if (!handle) {
-            const char *err = dlerror();
-            SQ2_LOGE("FAIL dlopen %s: %s", target_path, err ? err : "(unknown)");
-            return -ENODEV;
-        }
-        const sq2_hw_module_t *loaded =
-            (const sq2_hw_module_t *)dlsym(handle, "HMI");
-        int valid = validate_target_module(loaded, target_path);
-        if (valid != 0) {
-            dlclose(handle);
-            return valid;
-        }
-
-        if (decision.cacheable) {
-            pthread_mutex_lock(&g_mutex);
-            if (g_cached_module != NULL && g_cached_pid == pid) {
-                target = g_cached_module;
-                target_path = g_cached_path;
-                decision = g_cached_decision;
-            } else {
-                /* Do not dlclose stale pre-fork handle if any device survived. */
-                g_cached_dl = handle;
-                (void)g_cached_dl;
-                g_cached_module = loaded;
-                g_cached_path = target_path;
-                g_cached_decision = decision;
-                g_cached_pid = pid;
-                target = loaded;
-            }
-            pthread_mutex_unlock(&g_mutex);
-        } else {
-            /* Zygote/USAP: leave uncached so forked children re-evaluate freely. */
-            target = loaded;
+        /* Zygote / USAP: Android libvulkan caches hwvulkan_device_t across fork().
+         * Return a lazy proxy so each forked child re-evaluates its own backend on
+         * first CreateInstance / EnumerateInstanceExtensionProperties / GIPA call. */
+        if (!decision.cacheable) {
+            SQ2_LOGI("DEFER pkg=%s proc=%s uid=%u type=%s reason=%s",
+                     decision.package_name[0] ? decision.package_name : "(empty)",
+                     proc[0] ? proc : "(empty)",
+                     (unsigned)getuid(),
+                     sq2_vk_type_name(decision.app_type),
+                     decision.reason);
+            g_zygote_proxy_vk.common.module = (sq2_hw_module_t *)module;
+            *device = &g_zygote_proxy_vk.common;
+            return 0;
         }
     }
 
-    int rc = target->methods->open(target, id, device);
-    if (rc != 0 || !*device) {
-        SQ2_LOGE("FAIL delegate open path=%s result=%d", target_path, rc);
-        *device = NULL;
+    int rc = 0;
+    sq2_hwvulkan_device_t *vk = resolve_backend_device(NULL, NULL, &rc);
+    if (!vk) {
         return rc != 0 ? rc : -ENODEV;
     }
-
-    sq2_hwvulkan_device_t *vk = (sq2_hwvulkan_device_t *)*device;
-    if (vk->common.tag != SQ2_HARDWARE_DEVICE_TAG ||
-        !vk->EnumerateInstanceExtensionProperties ||
-        !vk->CreateInstance || !vk->GetInstanceProcAddr) {
-        SQ2_LOGE("FAIL invalid delegate hwvulkan_device_t at %s", target_path);
-        if (vk->common.close) {
-            vk->common.close(&vk->common);
-        }
-        *device = NULL;
-        return -ENODEV;
-    }
-
-    SQ2_LOGI("OPEN_OK backend=%s path=%s", backend_name(decision.backend), target_path);
+    *device = &vk->common;
     return 0;
 }
 

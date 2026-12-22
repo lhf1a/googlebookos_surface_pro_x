@@ -1,3 +1,7 @@
+on early-init
+    restorecon /vendor/etc/task_profiles.json
+    restorecon /vendor/etc/powerhint.json
+
 # Preserve the video transfer function reported by the decoder through composition.
 on init
     setprop debug.sf.treat_170m_as_sRGB 0
@@ -14,4 +18,4 @@ service vendor.hwcomposer /vendor/bin/hw/vendor.qti.hardware.display.composer-se
     capabilities SYS_NICE
     setenv LD_LIBRARY_PATH /vendor/lib64/sq2-qti-display:/system/lib64:/apex/com.android.i18n/lib64:/apex/com.android.tethering/lib64:/vendor/lib64
     onrestart restart surfaceflinger
-    task_profiles ServiceCapacityLow
+    task_profiles ProcessCapacityMax HighPerformance

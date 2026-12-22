@@ -18,6 +18,16 @@ def _make_fake_sys(base: Path):
     nvme_p.mkdir(parents=True)
     (nvme_p / "pm_qos_latency_tolerance_us").write_text("0\n")
 
+    gpu_p = base / "class/devfreq/2c00000.gpu"
+    gpu_p.mkdir(parents=True)
+    (gpu_p / "polling_interval").write_text("50\n")
+
+    hid_dev = base / "devices/platform/884000.spi/spi_master/spi2/spi2.0/001C:045E:0C21.0002"
+    hid_dev.mkdir(parents=True)
+    hid_link = base / "class/hidraw/hidraw1"
+    hid_link.mkdir(parents=True)
+    (hid_link / "device").symlink_to(hid_dev)
+
     drv = base / "bus/platform/drivers/dwc3-qcom-legacy"
     w_host = drv / "a4f8800.usb"
     (w_host / "power").mkdir(parents=True)
@@ -61,14 +71,31 @@ class SpxPowerTuneTests(unittest.TestCase):
         sys_root = tmp / "sys"
         if not sys_root.exists():
             _make_fake_sys(sys_root)
+        proc_root = tmp / "proc"
+        if not proc_root.exists():
+            (proc_root / "sys/kernel").mkdir(parents=True)
+            (proc_root / "sys/kernel/sched_util_clamp_min_rt_default").write_text("0\n")
+            (proc_root / "259").mkdir(parents=True)
+            (proc_root / "259/comm").write_text("spi2\n")
+            (proc_root / "9838").mkdir(parents=True)
+            (proc_root / "9838/comm").write_text("iptsd\n")
+        run_root = tmp / "run"
+        if not run_root.exists():
+            run_root.mkdir(parents=True)
+            (run_root / "iptsd-hidraw").write_text("/dev/hidraw1\n")
+            (run_root / "iptsd.pid").write_text("9838\n")
         cmd_file = tmp / "cmdline"
         cmd_file.write_text(cmdline + "\n")
         env = dict(os.environ)
         env.update({
             "SQ2_SYS_ROOT": str(sys_root),
+            "SQ2_PROC_ROOT": str(proc_root),
+            "SQ2_RUN_ROOT": str(run_root),
+            "SQ2_DATA_ROOT": str(tmp / "data"),
             "SQ2_CMDLINE": str(cmd_file),
             "SQ2_POWER_TUNE_LOCK": str(tmp / "lock"),
             "SQ2_POWER_TUNE_SKIP_BOOT_WAIT": "1",
+            "SQ2_POWER_TUNE_SKIP_DEXOPT": "1",
             "SQ2_TEST_PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         })
         if extra_env:
@@ -90,6 +117,16 @@ class SpxPowerTuneTests(unittest.TestCase):
             )
             self.assertIn("NVME_APST_ENABLED:nvme0:25000us", out)
             self.assertIn("USB_HOST_RPM_AUTO:a4f8800.usb", out)
+            self.assertIn("RT_UCLAMP_MIN_SET:384", out)
+            self.assertIn("GPU_POLL_MS_SET:2c00000.gpu:10", out)
+            self.assertEqual(
+                (Path(td) / "proc/sys/kernel/sched_util_clamp_min_rt_default").read_text().strip(),
+                "384",
+            )
+            self.assertEqual(
+                (sys_root / "class/devfreq/2c00000.gpu/polling_interval").read_text().strip(),
+                "10",
+            )
             self.assertEqual(
                 (sys_root / "class/nvme/nvme0/power/pm_qos_latency_tolerance_us").read_text().strip(),
                 "25000",
@@ -133,9 +170,24 @@ class SpxPowerTuneTests(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as td:
-            sys_root, out = self._run_helper(Path(td), "sq2.nvme_apst=0 sq2.usb_rpm=0")
+            sys_root, out = self._run_helper(
+                Path(td),
+                "sq2.nvme_apst=0 sq2.usb_rpm=0 sq2.rt_uclamp=0 sq2.gpu_poll=0 sq2.touch_prio=0 sq2.desktop_dexopt=0",
+            )
             self.assertIn("NVME_APST_DISABLED_BY_CMDLINE", out)
             self.assertIn("USB_RPM_DISABLED_BY_CMDLINE", out)
+            self.assertIn("RT_UCLAMP_DISABLED_BY_CMDLINE", out)
+            self.assertIn("GPU_POLL_DISABLED_BY_CMDLINE", out)
+            self.assertIn("TOUCH_PRIO_DISABLED_BY_CMDLINE", out)
+            self.assertIn("DESKTOP_DEXOPT_DISABLED_BY_CMDLINE", out)
+            self.assertEqual(
+                (Path(td) / "proc/sys/kernel/sched_util_clamp_min_rt_default").read_text().strip(),
+                "0",
+            )
+            self.assertEqual(
+                (sys_root / "class/devfreq/2c00000.gpu/polling_interval").read_text().strip(),
+                "50",
+            )
             self.assertEqual(
                 (sys_root / "class/nvme/nvme0/power/pm_qos_latency_tolerance_us").read_text().strip(),
                 "0",
@@ -144,6 +196,94 @@ class SpxPowerTuneTests(unittest.TestCase):
                 (sys_root / "bus/platform/drivers/dwc3-qcom-legacy/a4f8800.usb/power/control").read_text().strip(),
                 "on",
             )
+
+    def test_touch_prio_and_desktop_dexopt_with_mock_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mock_bin = root / "mockbin"
+            mock_bin.mkdir()
+            renice_log = root / "renice.log"
+            (mock_bin / "renice").write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{renice_log}\"\nexit 0\n"
+            )
+            (mock_bin / "renice").chmod(0o755)
+            dex_log = root / "dex.log"
+            (mock_bin / "nsenter").write_text(
+                f"""#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --) shift; break;;
+        *) shift;;
+    esac
+done
+case "$1" in
+    /system/bin/getprop)
+        echo "CL3B.260622.301.R2.test"
+        exit 0
+        ;;
+    /system/bin/dumpsys)
+        case "$3" in
+            com.android.systemui|com.google.android.apps.nexuslauncher)
+                echo "      arm64: [status=verify] [reason=boot-after-ota]"
+                ;;
+            com.google.android.documentsui)
+                echo "Unable to find package: $3"
+                ;;
+            *)
+                echo "      arm64: [status=speed-profile] [reason=cmdline]"
+                ;;
+        esac
+        exit 0
+        ;;
+    /system/bin/cmd)
+        echo "$@" >> "{dex_log}"
+        exit 0
+        ;;
+esac
+exit 1
+"""
+            )
+            (mock_bin / "nsenter").chmod(0o755)
+            for tool in ("grep", "mkdir", "mv", "readlink", "rmdir", "timeout", "tr"):
+                for cand in (Path("/bin") / tool, Path("/usr/bin") / tool):
+                    if cand.exists():
+                        (mock_bin / tool).symlink_to(cand)
+                        break
+
+            _, out = self._run_helper(
+                root,
+                "sq2.native=ssd",
+                extra_env={
+                    "SQ2_TEST_PATH": f"{mock_bin}:/bin:/usr/bin",
+                    "SQ2_POWER_TUNE_SKIP_DEXOPT": "0",
+                },
+            )
+            self.assertIn("SPI_PRIO_SET:spi2:259:-10", out)
+            self.assertIn("IPTSD_PRIO_SET:9838:-10", out)
+            self.assertIn("DESKTOP_DEXOPT_OK:com.android.systemui", out)
+            self.assertIn("DESKTOP_DEXOPT_OK:com.google.android.apps.nexuslauncher", out)
+            self.assertIn("DESKTOP_DEXOPT_SKIP:com.android.settings", out)
+            self.assertIn("DESKTOP_DEXOPT_ABSENT:com.google.android.documentsui", out)
+            self.assertEqual(renice_log.read_text().splitlines(), ["-n -10 259", "-n -10 9838"])
+            self.assertEqual(
+                dex_log.read_text().splitlines(),
+                [
+                    "/system/bin/cmd package compile -m speed-profile com.android.systemui",
+                    "/system/bin/cmd package compile -m speed-profile com.google.android.apps.nexuslauncher",
+                ],
+            )
+            stamp = root / "data/vendor/spx-power-tune/dexopt-v2-done-CL3B.260622.301.R2.test"
+            self.assertTrue(stamp.is_file())
+            # Second run must skip dexopt because stamp exists
+            _, out2 = self._run_helper(
+                root,
+                "sq2.native=ssd",
+                extra_env={
+                    "SQ2_TEST_PATH": f"{mock_bin}:/bin:/usr/bin",
+                    "SQ2_POWER_TUNE_SKIP_DEXOPT": "0",
+                },
+            )
+            self.assertNotIn("DESKTOP_DEXOPT_OK", out2)
 
     def test_runtime_boot_policy_and_full_image_wiring(self):
         bodies = {"init": b"header\n" + fi_mod.ANCHOR + b"tail\n"}

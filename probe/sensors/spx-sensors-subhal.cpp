@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <mutex>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <thread>
 #include <time.h>
@@ -24,6 +25,7 @@ namespace v2=android::hardware::sensors::V2_1;
 using android::hardware::sensors::V2_1::implementation::IHalProxyCallback;
 using android::hardware::sensors::V2_1::implementation::ISensorsSubHal;
 static int64_t bootTime(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
+static int64_t monoTime(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
 static std::string textFile(const std::string& path){std::ifstream in(path);std::string s;std::getline(in,s);return s;}
 static std::string findNamed(const char* root,const std::string& name){
  DIR*d=opendir(root);if(!d)return {};
@@ -36,18 +38,18 @@ static std::string findNamed(const char* root,const std::string& name){
  closedir(d);return found;
 }
 static uint32_t computeSscBatchUs(int64_t periodNs,int64_t latencyNs,float minHz){
- uint64_t latUs=latencyNs>0?uint64_t(std::min<int64_t>(latencyNs,5000000000LL)/1000):0;
- int64_t minPeriodNs=int64_t(1e9/double(minHz));
- uint64_t rateBatchUs=0;
- if(periodNs>minPeriodNs+10000000LL){
-  rateBatchUs=uint64_t((periodNs-5000000LL)/1000);
- }
- return uint32_t(std::min<uint64_t>(std::max(latUs,rateBatchUs),5000000ULL));
+ // Live SQ2 verification (2026-12-22): qcslpi8180.mbn accepts
+ // sns_std_request.batch_spec with QMI_RESULT_SUCCESS in 0 ms, then crashes
+ // with EX:kernel:0x0:SNS_SEE_P_*:0xc1:PC=0xb0040408 when the 2 s hardware
+ // batch timer fires (e.g. FaceDownDetector requesting 200 ms / 2000 ms).
+ // Force continuous non-batched streaming until firmware-safe batching is proven.
+ (void)periodNs;(void)latencyNs;(void)minHz;
+ return 0;
 }
-// Longest legitimate silence of a healthy SSC stream: the 5 s hardware
-// batch cap plus poll slack. Beyond this the stream has silently dropped
-// (e.g. SLPI stopped streaming after screen-off/suspend) and the worker
-// must rebuild it instead of waiting on an empty socket forever.
+// Longest legitimate silence of a healthy continuous SSC stream (above the
+// slowest 10 Hz / 100 ms sensor rate plus poll slack). Beyond this the stream
+// has silently dropped (e.g. SLPI stopped streaming after screen-off/suspend)
+// and the worker must rebuild it instead of waiting on an empty socket forever.
 static constexpr int64_t kSscStreamStallNs=8000000000LL;
 static bool isLightSteady(float prevLux,float curLux){
  if(!std::isfinite(prevLux)||!std::isfinite(curLux))return false;
@@ -109,6 +111,11 @@ class SurfaceSensors final:public ISensorsSubHal {
    uint64_t val=0;
    while(::read(wakeFd[index],&val,sizeof(val))>0){}
   }
+ }
+ bool wakePending(int index)const{
+  if(index<0||index>=kSensorCount||wakeFd[index]<0)return false;
+  pollfd p{wakeFd[index],POLLIN,0};
+  return poll(&p,1,0)>0&&(p.revents&POLLIN);
  }
  void postBatchLocked(int index,std::vector<v2::Event>& events,int completeFlushes){
   if(!callback||!state[index].enabled)return;
@@ -187,15 +194,15 @@ class SurfaceSensors final:public ISensorsSubHal {
    if(!isLight){
     if(!slpiAlive()){
      if(connected||ssc.isOpen())ssc.close(false);
-     connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;
+     connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;lastSent=0;
     }else{
-     if(!connected){connected=ssc.open();configuredPeriod=0;configuredBatchUs=UINT32_MAX;activeStream=false;}
+     if(!connected){connected=ssc.open();configuredPeriod=0;configuredBatchUs=UINT32_MAX;activeStream=false;lastSampleNs=0;lastSent=0;}
      uint32_t wantBatchUs=computeSscBatchUs(period,latency,cfg.minHz);
      if(connected&&(configuredPeriod!=period||configuredBatchUs!=wantBatchUs)){
       if(ssc.configure(std::clamp(1e9f/period,cfg.minHz,cfg.maxHz),wantBatchUs)){
-       configuredPeriod=period;configuredBatchUs=wantBatchUs;activeStream=true;lastSampleNs=bootTime();
+       configuredPeriod=period;configuredBatchUs=wantBatchUs;activeStream=true;lastSampleNs=monoTime();
       }else{
-       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;
+       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;lastSent=0;
       }
      }
      if(connected&&pendingFlushes>0&&configuredBatchUs>0){
@@ -205,9 +212,9 @@ class SurfaceSensors final:public ISensorsSubHal {
       int waitMs=configuredBatchUs>0?std::min<int>(int(configuredBatchUs/1000)+500,5000):2000;
       if(pendingFlushes>0)waitMs=50;
       int result=ssc.readBatch(batchSamples,waitMs,wakeFd[index]);
-      if(result<0){ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;}
+      if(result<0){ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;lastSent=0;}
       if(result>0){
-       lastSampleNs=bootTime();
+       lastSampleNs=monoTime();
        for(const auto& sample:batchSamples){
         if(!lastSent||sample.timestamp-lastSent>=period-1000000){
          v2::Event event{};
@@ -218,11 +225,13 @@ class SurfaceSensors final:public ISensorsSubHal {
          lastSent=sample.timestamp;
         }
        }
-      }else if(result==0&&activeStream&&lastSampleNs>0&&bootTime()-lastSampleNs>kSscStreamStallNs){
+      }else if(result==0&&activeStream&&!wakePending(index)&&lastSampleNs>0&&monoTime()-lastSampleNs>kSscStreamStallNs){
        // SLPI silently dropped the stream (screen-off/suspend): tear it
        // down and let the next iteration rebuild it with an ACK-verified
        // configure instead of waiting on an empty socket forever.
-       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;
+       // CLOCK_MONOTONIC avoids false teardowns after s2idle, and pending
+       // control wakeups are not stream stalls.
+       ssc.close(slpiAlive());connected=false;activeStream=false;configuredPeriod=0;configuredBatchUs=UINT32_MAX;lastSampleNs=0;lastSent=0;
       }
      }
     }
@@ -287,7 +296,7 @@ class SurfaceSensors final:public ISensorsSubHal {
     s.type=v2::SensorType::ACCELEROMETER;s.typeAsString="android.sensor.accelerometer";
     s.maxRange=78.4532f;s.resolution=0.0023941f;s.power=0.17f;
     s.minDelay=20000;s.maxDelay=1000000;s.flags=0;
-    s.fifoReservedEventCount=64;s.fifoMaxEventCount=256;
+    s.fifoReservedEventCount=0;s.fifoMaxEventCount=0;
    }else if(i==1){
     s.name="Surface TCS3430 Light";s.vendor="ams OSRAM";
     s.type=v2::SensorType::LIGHT;s.typeAsString="android.sensor.light";
@@ -298,13 +307,13 @@ class SurfaceSensors final:public ISensorsSubHal {
     s.type=v2::SensorType::GYROSCOPE;s.typeAsString="android.sensor.gyroscope";
     s.maxRange=34.9066f;s.resolution=0.0010653f;s.power=0.55f;
     s.minDelay=20000;s.maxDelay=1000000;s.flags=0;
-    s.fifoReservedEventCount=64;s.fifoMaxEventCount=256;
+    s.fifoReservedEventCount=0;s.fifoMaxEventCount=0;
    }else{
     s.name="Surface AK0991X Magnetometer";s.vendor="AKM";
     s.type=v2::SensorType::MAGNETIC_FIELD;s.typeAsString="android.sensor.magnetic_field";
     s.maxRange=4912.f;s.resolution=0.15f;s.power=0.25f;
     s.minDelay=20000;s.maxDelay=1000000;s.flags=0;
-    s.fifoReservedEventCount=64;s.fifoMaxEventCount=256;
+    s.fifoReservedEventCount=0;s.fifoMaxEventCount=0;
    }
    sensors.push_back(std::move(s));
    workers[i]=std::thread(&SurfaceSensors::work,this,i);

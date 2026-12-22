@@ -1,0 +1,263 @@
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -12,6 +12,7 @@
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/regmap.h>
+ #include <linux/rpmsg.h>
+ #include <linux/sizes.h>
+@@ -126,6 +127,8 @@
+ 	bool sent_read_notify;
+ 
+ 	bool abort_tx;
++	bool shutting_down;
++	struct notifier_block reboot_nb;
+ };
+ 
+ enum {
+@@ -339,6 +342,58 @@
+ 	qcom_glink_tx_kick(glink);
+ }
+ 
++static void qcom_glink_intent_req_abort(struct glink_channel *channel);
++
++static bool qcom_glink_is_shutting_down(const struct qcom_glink *glink)
++{
++	return READ_ONCE(glink->shutting_down) || system_state > SYSTEM_RUNNING;
++}
++
++static void qcom_glink_abort_edge(struct qcom_glink *glink)
++{
++	struct glink_channel *channel;
++	unsigned long flags;
++	int cid;
++
++	/* Fail all attempts at sending messages */
++	spin_lock_irqsave(&glink->tx_lock, flags);
++	WRITE_ONCE(glink->abort_tx, true);
++	wake_up_all(&glink->tx_avail_notify);
++	spin_unlock_irqrestore(&glink->tx_lock, flags);
++
++	/* Abort any senders waiting for intent requests */
++	spin_lock_irqsave(&glink->idr_lock, flags);
++	idr_for_each_entry(&glink->lcids, channel, cid)
++		qcom_glink_intent_req_abort(channel);
++	spin_unlock_irqrestore(&glink->idr_lock, flags);
++}
++
++static int qcom_glink_reboot_notify(struct notifier_block *nb,
++				    unsigned long action, void *data)
++{
++	struct qcom_glink *glink = container_of(nb, struct qcom_glink, reboot_nb);
++	struct glink_channel *channel;
++	unsigned long flags;
++	int cid;
++
++	if (action != SYS_RESTART && action != SYS_HALT &&
++	    action != SYS_POWER_OFF)
++		return NOTIFY_DONE;
++
++	WRITE_ONCE(glink->shutting_down, true);
++
++	spin_lock_irqsave(&glink->tx_lock, flags);
++	wake_up_all(&glink->tx_avail_notify);
++	spin_unlock_irqrestore(&glink->tx_lock, flags);
++
++	spin_lock_irqsave(&glink->idr_lock, flags);
++	idr_for_each_entry(&glink->lcids, channel, cid)
++		wake_up_all(&channel->intent_req_wq);
++	spin_unlock_irqrestore(&glink->idr_lock, flags);
++
++	return NOTIFY_DONE;
++}
++
+ static int qcom_glink_tx(struct qcom_glink *glink,
+ 			 const void *hdr, size_t hlen,
+ 			 const void *data, size_t dlen, bool wait)
+@@ -353,18 +408,21 @@
+ 
+ 	spin_lock_irqsave(&glink->tx_lock, flags);
+ 
+-	if (glink->abort_tx) {
++	if (READ_ONCE(glink->abort_tx)) {
+ 		ret = -EIO;
+ 		goto out;
+ 	}
+ 
+ 	while (qcom_glink_tx_avail(glink) < tlen) {
++		bool shutdown;
++		long wret;
++
+ 		if (!wait) {
+ 			ret = -EAGAIN;
+ 			goto out;
+ 		}
+ 
+-		if (glink->abort_tx) {
++		if (READ_ONCE(glink->abort_tx)) {
+ 			ret = -EIO;
+ 			goto out;
+ 		}
+@@ -374,16 +432,31 @@
+ 			qcom_glink_send_read_notify(glink);
+ 		}
+ 
++		shutdown = qcom_glink_is_shutting_down(glink);
++
+ 		/* Wait without holding the tx_lock */
+ 		spin_unlock_irqrestore(&glink->tx_lock, flags);
+ 
+-		wait_event_timeout(glink->tx_avail_notify,
+-				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
++		wret = wait_event_timeout(glink->tx_avail_notify,
++					  qcom_glink_tx_avail(glink) >= tlen ||
++					  READ_ONCE(glink->abort_tx) ||
++					  (!shutdown && qcom_glink_is_shutting_down(glink)),
++					  shutdown ? (HZ / 2) : (10 * HZ));
+ 
+ 		spin_lock_irqsave(&glink->tx_lock, flags);
+ 
+-		if (qcom_glink_tx_avail(glink) >= tlen)
++		if (READ_ONCE(glink->abort_tx)) {
++			ret = -EIO;
++			goto out;
++		}
++
++		if (qcom_glink_tx_avail(glink) >= tlen) {
+ 			glink->sent_read_notify = false;
++		} else if (!wret && qcom_glink_is_shutting_down(glink)) {
++			spin_unlock_irqrestore(&glink->tx_lock, flags);
++			qcom_glink_abort_edge(glink);
++			return -ETIMEDOUT;
++		}
+ 	}
+ 
+ 	qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
+@@ -1431,9 +1504,16 @@
+ 		u32 size;
+ 	} __packed cmd;
+ 
++	unsigned long start_jiffies, deadline;
++	bool shutdown;
+ 	int ret;
+ 
+ 	mutex_lock(&channel->intent_req_lock);
++
++	if (READ_ONCE(glink->abort_tx)) {
++		ret = -ECANCELED;
++		goto unlock;
++	}
+ 
+ 	WRITE_ONCE(channel->intent_req_result, -1);
+ 	WRITE_ONCE(channel->intent_received, false);
+@@ -1450,17 +1530,54 @@
+ 	if (ret)
+ 		goto unlock;
+ 
+-	ret = wait_event_timeout(channel->intent_req_wq,
+-				 READ_ONCE(channel->intent_req_result) == 0 ||
+-				 (READ_ONCE(channel->intent_req_result) > 0 &&
+-				  READ_ONCE(channel->intent_received)) ||
+-				 glink->abort_tx,
+-				 10 * HZ);
+-	if (!ret) {
++	start_jiffies = jiffies;
++	shutdown = qcom_glink_is_shutting_down(glink);
++	deadline = start_jiffies + (shutdown ? (HZ / 2) : (10 * HZ));
++
++	for (;;) {
++		unsigned long rem;
++
++		if (READ_ONCE(channel->intent_req_result) == 0 ||
++		    (READ_ONCE(channel->intent_req_result) > 0 &&
++		     READ_ONCE(channel->intent_received)) ||
++		    READ_ONCE(glink->abort_tx)) {
++			ret = 1;
++			break;
++		}
++
++		rem = time_is_after_jiffies(deadline) ? deadline - jiffies : 0;
++		if (!rem) {
++			ret = 0;
++			break;
++		}
++
++		ret = wait_event_timeout(channel->intent_req_wq,
++					 READ_ONCE(channel->intent_req_result) == 0 ||
++					 (READ_ONCE(channel->intent_req_result) > 0 &&
++					  READ_ONCE(channel->intent_received)) ||
++					 READ_ONCE(glink->abort_tx) ||
++					 (!shutdown && qcom_glink_is_shutting_down(glink)),
++					 rem);
++		if (READ_ONCE(channel->intent_req_result) == 0 ||
++		    (READ_ONCE(channel->intent_req_result) > 0 &&
++		     READ_ONCE(channel->intent_received)) ||
++		    READ_ONCE(glink->abort_tx))
++			break;
++		if (!shutdown && qcom_glink_is_shutting_down(glink)) {
++			shutdown = true;
++			deadline = start_jiffies + (HZ / 2);
++			continue;
++		}
++		break;
++	}
++
++	if (READ_ONCE(glink->abort_tx)) {
++		ret = -ECANCELED;
++	} else if (!ret) {
+ 		dev_err(glink->dev, "intent request timed out\n");
++		if (qcom_glink_is_shutting_down(glink))
++			qcom_glink_abort_edge(glink);
+ 		ret = -ETIMEDOUT;
+-	} else if (glink->abort_tx) {
+-		ret = -ECANCELED;
+ 	} else {
+ 		ret = READ_ONCE(channel->intent_req_result) ? 0 : -EAGAIN;
+ 	}
+@@ -1922,9 +2039,16 @@
+ 	if (ret)
+ 		dev_err(dev, "failed to add groups\n");
+ 
+-	ret = qcom_glink_send_version(glink);
++	glink->reboot_nb.notifier_call = qcom_glink_reboot_notify;
++	ret = register_reboot_notifier(&glink->reboot_nb);
+ 	if (ret)
+ 		return ERR_PTR(ret);
++
++	ret = qcom_glink_send_version(glink);
++	if (ret) {
++		unregister_reboot_notifier(&glink->reboot_nb);
++		return ERR_PTR(ret);
++	}
+ 
+ 	ret = qcom_glink_create_chrdev(glink);
+ 	if (ret)
+@@ -1944,23 +2068,14 @@
+ void qcom_glink_native_remove(struct qcom_glink *glink)
+ {
+ 	struct glink_channel *channel;
+-	unsigned long flags;
+ 	int cid;
+ 	int ret;
+ 
++	unregister_reboot_notifier(&glink->reboot_nb);
++
+ 	qcom_glink_cancel_rx_work(glink);
+ 
+-	/* Fail all attempts at sending messages */
+-	spin_lock_irqsave(&glink->tx_lock, flags);
+-	glink->abort_tx = true;
+-	wake_up_all(&glink->tx_avail_notify);
+-	spin_unlock_irqrestore(&glink->tx_lock, flags);
+-
+-	/* Abort any senders waiting for intent requests */
+-	spin_lock_irqsave(&glink->idr_lock, flags);
+-	idr_for_each_entry(&glink->lcids, channel, cid)
+-		qcom_glink_intent_req_abort(channel);
+-	spin_unlock_irqrestore(&glink->idr_lock, flags);
++	qcom_glink_abort_edge(glink);
+ 
+ 	ret = device_for_each_child(glink->dev, NULL, qcom_glink_remove_device);
+ 	if (ret)
