@@ -16,7 +16,7 @@ if 'void process_sq2_touchscreen(' in s or 'void process_touchscreen(' in s:
     source.write_text(s)
     raise SystemExit(0)
 assert '#include <memory>' in s
-s = s.replace('#include <memory>', '#include <memory>\n#include <map>')
+s = s.replace('#include <memory>', '#include <cmath>\n#include <map>\n#include <memory>')
 s = s.replace('\t// Whether the device is enabled.', '''\t// Touchscreen contacts actually emitted to uinput, retaining the last stable sample.
 \tstd::map<usize, contacts::Contact<f64>> m_reported_touchscreen {};
 
@@ -54,10 +54,30 @@ new = '''
 \t\t\t\t\tthis->lift_multitouch(index);
 \t\t\t\tcontinue;
 \t\t\t}
-\t\t\tif (!contact.stable.value_or(true))
-\t\t\t\tcontinue;
-\t\t\tm_reported_touchscreen[index] = contact;
-\t\t\tthis->emit_multitouch(contact);
+\t\t\tauto it = m_reported_touchscreen.find(index);
+\t\t\tif (it == m_reported_touchscreen.end()) {
+\t\t\t\tif (!contact.stable.value_or(true))
+\t\t\t\t\tcontinue;
+\t\t\t\tm_reported_touchscreen[index] = contact;
+\t\t\t\tthis->emit_multitouch(contact);
+\t\t\t} else {
+\t\t\t\tauto filtered = contact;
+\t\t\t\tconst f64 dx = contact.mean.x() - it->second.mean.x();
+\t\t\t\tconst f64 dy = contact.mean.y() - it->second.mean.y();
+\t\t\t\tconst f64 dist = std::hypot(dx, dy);
+\t\t\t\tf64 alpha = 1.0;
+\t\t\t\tif (!contact.stable.value_or(true)) {
+\t\t\t\t\talpha = std::clamp(0.18 + dist * 16.0, 0.18, 0.45);
+\t\t\t\t} else if (dist < 0.0012) {
+\t\t\t\t\talpha = std::clamp(0.35 + (dist / 0.0012) * 0.65, 0.35, 1.0);
+\t\t\t\t}
+\t\t\t\tif (alpha < 1.0) {
+\t\t\t\t\tfiltered.mean.x() = it->second.mean.x() + alpha * dx;
+\t\t\t\t\tfiltered.mean.y() = it->second.mean.y() + alpha * dy;
+\t\t\t\t}
+\t\t\t\tit->second = filtered;
+\t\t\t\tthis->emit_multitouch(filtered);
+\t\t\t}
 \t\t}
 \t\tif (m_reported_touchscreen.empty()) {
 \t\t\tthis->lift_singletouch();

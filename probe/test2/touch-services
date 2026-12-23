@@ -59,15 +59,54 @@ printf '%04X:%04X\n' "$((0x$vendor))" "$((0x$product))" > /run/iptsd-hid-id
 [ -z "$selected_ready" ] || printf '%s\n' "$selected_ready" > /run/iptsd-ready
 printf '%s\n' "$selected" > /run/iptsd-hidraw
 echo "SELECTED=$selected HID_ID=$hid" >> /logs/touch-service.txt
+hid_id=$(cat /run/iptsd-hid-id)
 if [ -f /run/iptsd-calibrated.conf ]; then export IPTSD_CONFIG_FILE=/run/iptsd-calibrated.conf;fi
 iptsd "$selected" 4>&- > /logs/iptsd.txt 2>&1 &
-echo "$!" > /run/iptsd.pid
-sleep 4
-if ! kill -0 "$(cat /run/iptsd.pid)" 2>/dev/null; then echo IPTSD_EXITED >> /logs/touch-service.txt;exit 1;fi
-echo "IPTSD_RUNNING device=$selected" >> /logs/touch-service.txt
+iptsd_pid=$!
+echo "$iptsd_pid" > /run/iptsd.pid
+touch_seen=0
+stylus_seen=0
+settle=0
+i=0
+while [ "$i" -lt 80 ]; do
+    if ! kill -0 "$iptsd_pid" 2>/dev/null; then
+        echo IPTSD_EXITED >> /logs/touch-service.txt
+        exit 1
+    fi
+    for ev in /sys/class/input/event*; do
+        [ -r "$ev/device/name" ] || continue
+        ev_name=$(cat "$ev/device/name" 2>/dev/null || true)
+        case "$ev_name" in
+            "IPTSD Virtual Touchscreen $hid_id") touch_seen=1 ;;
+            "IPTSD Virtual Stylus $hid_id") stylus_seen=1 ;;
+        esac
+    done
+    if [ "$touch_seen" -eq 1 ]; then
+        if [ "$stylus_seen" -eq 1 ]; then
+            break
+        fi
+        settle=$((settle + 1))
+        [ "$settle" -ge 3 ] && break
+    fi
+    i=$((i + 1))
+    usleep 50000 2>/dev/null || sleep 0.05 2>/dev/null || sleep 1
+done
+if ! kill -0 "$iptsd_pid" 2>/dev/null; then echo IPTSD_EXITED >> /logs/touch-service.txt;exit 1;fi
+echo "IPTSD_RUNNING device=$selected touch_evdev=$touch_seen stylus_evdev=$stylus_seen wait_steps=$i" >> /logs/touch-service.txt
 if command -v renice >/dev/null 2>&1; then
-    renice -n -10 "$(cat /run/iptsd.pid)" 2>/dev/null || true
+    renice -n -10 "$iptsd_pid" 2>/dev/null || true
 fi
+cmdline=" $(cat /proc/cmdline 2>/dev/null || true) "
+case "$cmdline" in
+    *" sq2.rescue=1 "*|*" sq2.touch_prio=0 "*) ;;
+    *)
+        if command -v spx-event-wait >/dev/null 2>&1; then
+            spx-event-wait --sched-pid "$iptsd_pid" --fifo 1 --uclamp-min 384 2>/dev/null || true
+        elif command -v chrt >/dev/null 2>&1; then
+            chrt -f -p 1 "$iptsd_pid" 2>/dev/null || true
+        fi
+        ;;
+esac
 if [ -x /proc/1/root/system/bin/getprop ] && command -v refresh-iptsd-input-nodes >/dev/null 2>&1; then
     refresh-iptsd-input-nodes >> /logs/touch-service.txt 2>&1 || exit $?
 fi

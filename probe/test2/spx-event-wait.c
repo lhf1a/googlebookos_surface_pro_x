@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
@@ -6,6 +9,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +19,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -685,8 +690,80 @@ static int run_evdev_watch(const char *names_csv, const char *dev_dir, int strea
     return 0;
 }
 
+#ifndef SCHED_FLAG_UTIL_CLAMP_MIN
+#define SCHED_FLAG_UTIL_CLAMP_MIN 0x20ULL
+#endif
+
+struct spx_sched_attr {
+    uint32_t size;
+    uint32_t sched_policy;
+    uint64_t sched_flags;
+    int32_t  sched_nice;
+    uint32_t sched_priority;
+    uint64_t sched_runtime;
+    uint64_t sched_deadline;
+    uint64_t sched_period;
+    uint32_t sched_util_min;
+    uint32_t sched_util_max;
+};
+
+static int run_sched_pid(long pid_val, int use_fifo, int fifo_prio, int uclamp_min) {
+    if (pid_val <= 0) {
+        return 2;
+    }
+#ifdef SYS_sched_setattr
+    struct spx_sched_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.size = sizeof(attr);
+    if (use_fifo) {
+        if (fifo_prio < 1) fifo_prio = 1;
+        if (fifo_prio > 99) fifo_prio = 99;
+        attr.sched_policy = SCHED_FIFO;
+        attr.sched_priority = (uint32_t)fifo_prio;
+    } else {
+        attr.sched_policy = SCHED_OTHER;
+        attr.sched_priority = 0;
+    }
+    if (uclamp_min >= 0) {
+        if (uclamp_min > 1024) uclamp_min = 1024;
+        attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN;
+        attr.sched_util_min = (uint32_t)uclamp_min;
+        attr.sched_util_max = 1024;
+    }
+    if (syscall(SYS_sched_setattr, (pid_t)pid_val, &attr, 0) == 0) {
+        return 0;
+    }
+    if (attr.sched_flags != 0 && (errno == EINVAL || errno == EOPNOTSUPP)) {
+        attr.sched_flags = 0;
+        attr.sched_util_min = 0;
+        attr.sched_util_max = 0;
+        if (syscall(SYS_sched_setattr, (pid_t)pid_val, &attr, 0) == 0) {
+            return 0;
+        }
+    }
+#endif
+    if (use_fifo) {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof(sp));
+        if (fifo_prio < 1) fifo_prio = 1;
+        if (fifo_prio > 99) fifo_prio = 99;
+        sp.sched_priority = fifo_prio;
+        if (sched_setscheduler((pid_t)pid_val, SCHED_FIFO, &sp) == 0) {
+            return 0;
+        }
+    } else {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.sched_priority = 0;
+        if (sched_setscheduler((pid_t)pid_val, SCHED_OTHER, &sp) == 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    enum { MODE_NONE = 0, MODE_UEVENT, MODE_INOTIFY, MODE_SYSFS, MODE_EVDEV } mode = MODE_NONE;
+    enum { MODE_NONE = 0, MODE_UEVENT, MODE_INOTIFY, MODE_SYSFS, MODE_EVDEV, MODE_SCHED } mode = MODE_NONE;
     const char *target = NULL;
     const char *inotify_dirs[MAX_INOTIFY_DIRS];
     size_t inotify_dir_count = 0;
@@ -697,6 +774,10 @@ int main(int argc, char **argv) {
     int stream = 0;
     int debounce_ms = 50;
     int timeout_ms = -1;
+    long sched_pid = -1;
+    int sched_fifo = 1;
+    int sched_use_fifo = 1;
+    int sched_uclamp_min = -1;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--uevent") == 0 && i + 1 < argc) {
@@ -717,6 +798,16 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--evdev-watch") == 0 && i + 1 < argc) {
             mode = MODE_EVDEV;
             target = argv[++i];
+        } else if (strcmp(argv[i], "--sched-pid") == 0 && i + 1 < argc) {
+            mode = MODE_SCHED;
+            sched_pid = strtol(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--fifo") == 0 && i + 1 < argc) {
+            sched_use_fifo = 1;
+            sched_fifo = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--sched-other") == 0) {
+            sched_use_fifo = 0;
+        } else if (strcmp(argv[i], "--uclamp-min") == 0 && i + 1 < argc) {
+            sched_uclamp_min = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--match") == 0 && i + 1 < argc) {
             match_csv = argv[++i];
         } else if (strcmp(argv[i], "--check-exists") == 0 && i + 1 < argc) {
@@ -737,9 +828,13 @@ int main(int argc, char **argv) {
             timeout_ms = atoi(argv[++i]);
             if (timeout_ms < 0) timeout_ms = -1;
         } else {
-            fprintf(stderr, "Usage: spx-event-wait (--uevent SUBSYS|--inotify DIR|--sysfs PATH|--evdev-watch NAMES) [--stream|--oneshot] [--match CSV] [--check-exists CSV] [--check-file-diff PATH:VAL] [--debounce-ms MS] [--timeout-ms MS]\n");
+            fprintf(stderr, "Usage: spx-event-wait (--uevent SUBSYS|--inotify DIR|--sysfs PATH|--evdev-watch NAMES|--sched-pid PID) [--fifo PRIO|--sched-other] [--uclamp-min VAL] [--stream|--oneshot] [--match CSV] [--check-exists CSV] [--check-file-diff PATH:VAL] [--debounce-ms MS] [--timeout-ms MS]\n");
             return 2;
         }
+    }
+
+    if (mode == MODE_SCHED) {
+        return run_sched_pid(sched_pid, sched_use_fifo, sched_fifo, sched_uclamp_min);
     }
 
     if (mode == MODE_NONE || !target) {

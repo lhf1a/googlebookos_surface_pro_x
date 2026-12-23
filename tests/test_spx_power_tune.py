@@ -285,6 +285,43 @@ exit 1
             )
             self.assertNotIn("DESKTOP_DEXOPT_OK", out2)
 
+    def test_mock_sched_promotes_spi_and_iptsd_rt(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mock_bin = root / "mockbin"
+            mock_bin.mkdir()
+            sched_log = root / "sched.log"
+            (mock_bin / "renice").write_text("#!/bin/sh\nexit 0\n")
+            (mock_bin / "renice").chmod(0o755)
+            (mock_bin / "spx-event-wait").write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{sched_log}\"\nexit 0\n"
+            )
+            (mock_bin / "spx-event-wait").chmod(0o755)
+            for tool in ("grep", "mkdir", "mv", "readlink", "rmdir", "timeout", "tr"):
+                for cand in (Path("/bin") / tool, Path("/usr/bin") / tool):
+                    if cand.exists():
+                        (mock_bin / tool).symlink_to(cand)
+                        break
+
+            _, out = self._run_helper(
+                root,
+                "sq2.native=ssd",
+                extra_env={
+                    "SQ2_TEST_PATH": f"{mock_bin}:/bin:/usr/bin",
+                    "SQ2_TEST_MOCK_SCHED": "1",
+                    "SQ2_POWER_TUNE_SKIP_DEXOPT": "1",
+                },
+            )
+            self.assertIn("SPI_RT_SET:spi2:259", out)
+            self.assertIn("IPTSD_RT_SET:9838", out)
+            self.assertEqual(
+                sched_log.read_text().splitlines(),
+                [
+                    "--sched-pid 259 --fifo 1 --uclamp-min 384",
+                    "--sched-pid 9838 --fifo 1 --uclamp-min 384",
+                ],
+            )
+
     def test_runtime_boot_policy_and_full_image_wiring(self):
         bodies = {"init": b"header\n" + fi_mod.ANCHOR + b"tail\n"}
         records = {}

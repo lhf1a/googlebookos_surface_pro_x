@@ -13,11 +13,19 @@ struct Cell { int index; double delta; };
 inline bool identity(const std::string &s) {
     return s.size()==64 && s.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
+struct CompiledNoiseCell {
+    int r=0,c=0,idx=0;
+    double floorSub=0;
+    int rLo=-1,rHi=-1,cLo=-1,cHi=-1;
+    double alphaR=0,alphaC=0;
+};
 struct Profile {
     std::string device; int vendor=0,product=0,rows=0,cols=0;
     std::vector<Cell> cells;
     std::vector<int> bandRows,bandColumns;
     std::vector<unsigned char> floor;
+    mutable std::vector<CompiledNoiseCell> compiledModel;
+    mutable int compiledRows=0,compiledCols=0;
     static constexpr size_t MAX_TEXT=132096;
     bool model()const{return !floor.empty();}
     static bool bounded(const std::vector<int>&v,int size) {
@@ -27,6 +35,29 @@ struct Profile {
         return runs<=2;
     }
     bool band()const{return !bandRows.empty() || !bandColumns.empty();}
+    bool empty()const{return cells.empty() && !band() && !model();}
+    void compileModel() const {
+        compiledModel.clear();
+        compiledRows=rows; compiledCols=cols;
+        if(floor.size()!=size_t(rows*cols))return;
+        for(int r=0;r<rows;r++)for(int c=0;c<cols;c++){
+            const auto level=floor[r*cols+c];if(!level)continue;
+            CompiledNoiseCell entry{};
+            entry.r=r; entry.c=c; entry.idx=r*cols+c;
+            entry.floorSub=double(level)/255.;
+            int lo=c-1,hi=c+1;
+            while(lo>=0 && floor[r*cols+lo]!=0)lo--;
+            while(hi<cols && floor[r*cols+hi]!=0)hi++;
+            entry.cLo=lo; entry.cHi=hi<cols?hi:-1;
+            if(entry.cLo>=0 && entry.cHi>=0)entry.alphaC=double(c-entry.cLo)/(entry.cHi-entry.cLo);
+            lo=r-1; hi=r+1;
+            while(lo>=0 && floor[lo*cols+c]!=0)lo--;
+            while(hi<rows && floor[hi*cols+c]!=0)hi++;
+            entry.rLo=lo; entry.rHi=hi<rows?hi:-1;
+            if(entry.rLo>=0 && entry.rHi>=0)entry.alphaR=double(r-entry.rLo)/(entry.rHi-entry.rLo);
+            compiledModel.push_back(entry);
+        }
+    }
     std::string encode() const {
         if(model()){
             static constexpr char hex[]="0123456789abcdef";
@@ -53,8 +84,10 @@ struct Profile {
         if(tag=="SPXNOISE3"){
             std::string data;if(!(in>>data)||data.size()!=size_t(p.rows*p.cols*2)||in>>extra)throw std::runtime_error("noise map size");
             auto nibble=[](char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;throw std::runtime_error("noise map encoding");};
+            p.floor.reserve(size_t(p.rows*p.cols));
             for(size_t i=0;i<data.size();i+=2)p.floor.push_back(static_cast<unsigned char>(nibble(data[i])*16+nibble(data[i+1])));
             if(std::none_of(p.floor.begin(),p.floor.end(),[](unsigned char v){return v!=0;}))throw std::runtime_error("empty noise map");
+            p.compileModel();
             return p;
         }
         if(tag=="SPXNOISE2"){
@@ -80,6 +113,8 @@ class AdaptiveNoise {
     std::array<int,3> abnormalWindows {};
     std::array<int,3> windowFrames {};
     std::vector<double> residual,observed;
+    std::vector<double> scratchPositive,scratchLevels,scratchDeviations;
+    std::vector<int> scratchRowActive,scratchColumnActive;
 public:
     static constexpr long DETECTION_MS=45000;
     static constexpr long SLIDE_MS=20000;
@@ -94,7 +129,7 @@ public:
         return v;
     }
     static Profile combineMap(const Profile &active,const Profile &next){
-        Profile p=next;p.cells.clear();p.bandRows.clear();p.bandColumns.clear();p.floor=asMap(active);auto n=asMap(next);
+        Profile p=next;p.cells.clear();p.bandRows.clear();p.bandColumns.clear();p.compiledModel.clear();p.compiledRows=p.compiledCols=0;p.floor=asMap(active);auto n=asMap(next);
         // Retest learns residual amplitude after the active model, so accumulate it.
         for(size_t i=0;i<n.size();i++)p.floor[i]=static_cast<unsigned char>(std::min(255,int(p.floor[i])+int(n[i])));
         return Profile::parse(p.encode(),p.device);
@@ -122,19 +157,29 @@ public:
     int abnormalFrames=0,wideFrames=0,peakCells=0;
     std::vector<int> lineRows,lineColumns;
     long start=0; std::string state="idle";
+    static double medianSpan(double *data,size_t count) {
+        const auto n=count/2;std::nth_element(data,data+n,data+count);return data[n];
+    }
     static double median(std::vector<double> v) {
-        const auto n=v.size()/2;std::nth_element(v.begin(),v.begin()+n,v.end());return v[n];
+        return medianSpan(v.data(),v.size());
     }
     template<class Image> static std::pair<double,int> neighborhood(const Image &im,int r,int c,double gate) {
-        std::vector<double> v;
-        for(int y=std::max(0,r-1);y<=std::min(int(im.rows())-1,r+1);y++)
-            for(int x=std::max(0,c-1);x<=std::min(int(im.cols())-1,c+1);x++)if(y!=r || x!=c)v.push_back(im(y,x));
-        const double m=median(v);int support=0;for(double n:v)if(n>m+gate/2)support++;
+        std::array<double,8> v{};
+        size_t count=0;
+        const int rLo=std::max(0,r-1),rHi=std::min(int(im.rows())-1,r+1);
+        const int cLo=std::max(0,c-1),cHi=std::min(int(im.cols())-1,c+1);
+        for(int y=rLo;y<=rHi;y++)
+            for(int x=cLo;x<=cHi;x++)if(y!=r || x!=c)v[count++]=im(y,x);
+        const double m=medianSpan(v.data(),count);
+        int support=0;
+        const double threshold=m+gate/2;
+        for(size_t i=0;i<count;i++)if(v[i]>threshold)support++;
         return {m,support};
     }
     void begin(const std::string &id,int vendor,int product,int rows,int cols,long now,bool slide=false) {
         if(!identity(id) || rows<3 || cols<3 || rows>256 || cols>256)throw std::runtime_error("learn identity/shape");
-        result={id,vendor,product,rows,cols,{},{},{},{}};hits.assign(rows*cols,{});residual.assign(rows*cols,0);observed.assign(rows*cols,0);
+        result={};result.device=id;result.vendor=vendor;result.product=product;result.rows=rows;result.cols=cols;
+        hits.assign(rows*cols,{});residual.assign(rows*cols,0);observed.assign(rows*cols,0);
         rowHits.assign(rows,{});columnHits.assign(cols,{});
         sliding=slide;start=now;frames=0;abnormalFrames=wideFrames=peakCells=0;lineRows.clear();lineColumns.clear();
         abnormalWindows={};windowFrames={};
@@ -172,6 +217,7 @@ public:
         }
         result.cells.clear();result.floor.reserve(observed.size());
         for(double v:observed)result.floor.push_back(static_cast<unsigned char>(std::clamp(std::ceil(v*255),0.,255.)));
+        result.compileModel();
         state="ready";
     }
     std::string diagnostics() const {
@@ -186,32 +232,37 @@ public:
         if(!learning)return;
         if(im.rows()!=result.rows || im.cols()!=result.cols){learning=false;state="inconclusive";return;}
         const int window=std::clamp(int((now-start)/((sliding?SLIDE_MS:DETECTION_MS)/3)),0,2);
-        std::vector<double> positive,levels;positive.reserve(hits.size());levels.reserve(hits.size());
+        const size_t total=hits.size();
+        scratchPositive.clear(); scratchPositive.reserve(total);
+        scratchLevels.clear(); scratchLevels.reserve(total);
         for(int r=0;r<im.rows();r++)for(int c=0;c<im.cols();c++){
             double v=im(r,c);if(!std::isfinite(v) || v<0 || v>1){learning=false;state="inconclusive";return;}
-            positive.push_back(std::max(0.,v-neighborhood(im,r,c,.08).first));
-            levels.push_back(v);
+            scratchPositive.push_back(std::max(0.,v-neighborhood(im,r,c,.08).first));
+            scratchLevels.push_back(v);
         }
-        const double med=median(positive);std::vector<double> deviations;
-        for(double v:positive)deviations.push_back(std::abs(v-med));
-        const double gate=std::max(.08,med+8*std::max(1./255.,median(deviations)));
-        const double background=median(levels);
-        std::vector<int> rowActive(result.rows),columnActive(result.cols);
+        const double med=medianSpan(scratchPositive.data(),scratchPositive.size());
+        scratchDeviations.resize(scratchPositive.size());
+        for(size_t k=0;k<scratchPositive.size();k++)scratchDeviations[k]=std::abs(scratchPositive[k]-med);
+        const double gate=std::max(.08,med+8*std::max(1./255.,medianSpan(scratchDeviations.data(),scratchDeviations.size())));
+        const double background=medianSpan(scratchLevels.data(),scratchLevels.size());
+        scratchRowActive.assign(result.rows,0);
+        scratchColumnActive.assign(result.cols,0);
         int wide=0,spikes=0;
         for(int r=0;r<im.rows();r++)for(int c=0;c<im.cols();c++){
             const int i=r*result.cols+c;const auto n=neighborhood(im,r,c,gate);
-            const double excess=im(r,c)-std::min(background,n.first);
+            const double v=im(r,c);
+            const double excess=v-std::min(background,n.first);
             if(excess>gate)observed[i]=std::max(observed[i],excess);
-            if(im(r,c)-background>gate){rowActive[r]++;columnActive[c]++;}
-            if(im(r,c)-n.first>gate){
-                if(n.second<=1){hits[i][window]++;residual[i]=std::max(residual[i],im(r,c)-n.first);spikes++;}
+            if(v-background>gate){scratchRowActive[r]++;scratchColumnActive[c]++;}
+            if(v-n.first>gate){
+                if(n.second<=1){hits[i][window]++;residual[i]=std::max(residual[i],v-n.first);spikes++;}
                 else wide++;
             }
         }
         frames++;windowFrames[window]++;
-        int active=0;for(int n:rowActive)active+=n;peakCells=std::max(peakCells,active);
+        int active=0;for(int n:scratchRowActive)active+=n;peakCells=std::max(peakCells,active);
         if(wide || spikes || active){abnormalFrames++;abnormalWindows[window]++;}
-        if(wide>1 || spikes>std::min(16,int(hits.size()/100))){contaminated=true;wideFrames++;}
+        if(wide>1 || spikes>std::min(16,int(total/100))){contaminated=true;wideFrames++;}
         if(sliding){
             // Learn only narrow transverse excess, not the moving finger's footprint.
             // The wizard additionally requires motion and explicit single-finger confirmation.
@@ -226,59 +277,76 @@ public:
                 if(narrow>=std::max(6,result.rows/5))columnHits[c][window]++;
             }
         }else{
-            for(int r=0;r<result.rows;r++)if(rowActive[r]>=std::max(6,result.cols/5))rowHits[r][window]++;
-            for(int c=0;c<result.cols;c++)if(columnActive[c]>=std::max(6,result.rows/5))columnHits[c][window]++;
+            for(int r=0;r<result.rows;r++)if(scratchRowActive[r]>=std::max(6,result.cols/5))rowHits[r][window]++;
+            for(int c=0;c<result.cols;c++)if(scratchColumnActive[c]>=std::max(6,result.rows/5))columnHits[c][window]++;
         }
         finish(now);
     }
     template<class Image> static int apply(const Profile &p,const std::string &device,int vendor,int product,Image &im) {
         if(p.device!=device || p.vendor!=vendor || p.product!=product || p.rows!=im.rows() || p.cols!=im.cols())return 0;
-        std::vector<std::pair<int,double>> updates;
         if(p.model()){
             if(p.floor.size()!=size_t(p.rows*p.cols))return 0;
-            for(int r=0;r<p.rows;r++)for(int c=0;c<p.cols;c++){
-                const auto level=p.floor[r*p.cols+c];if(!level)continue;
-                double value=std::max(0.,im(r,c)-double(level)/255.);
-                // Reconstruct from original unmodelled neighbours where available;
-                // no fixed screen exclusion region, onset delay or single-touch cap.
-                for(int axis=0;axis<2;axis++){
-                    int lo=(axis?r:c)-1,hi=(axis?r:c)+1,limit=axis?p.rows:p.cols;
-                    auto masked=[&](int k){return p.floor[axis?k*p.cols+c:r*p.cols+k]!=0;};
-                    auto sample=[&](int k){return axis?im(k,c):im(r,k);};
-                    while(lo>=0&&masked(lo))lo--;
-                    while(hi<limit&&masked(hi))hi++;
-                    if(lo>=0&&hi<limit){double a=double((axis?r:c)-lo)/(hi-lo);value=std::max(value,(1-a)*sample(lo)+a*sample(hi));}
-                    else if(lo>=0)value=std::max(value,sample(lo));
-                    else if(hi<limit)value=std::max(value,sample(hi));
-                }
-                updates.push_back({r*p.cols+c,value});
+            if(p.compiledRows!=p.rows || p.compiledCols!=p.cols)p.compileModel();
+            if(p.compiledModel.empty())return 0;
+            thread_local std::vector<double> modelValues;
+            modelValues.resize(p.compiledModel.size());
+            for(size_t i=0;i<p.compiledModel.size();i++){
+                const auto &cell=p.compiledModel[i];
+                double value=std::max(0.,im(cell.r,cell.c)-cell.floorSub);
+                if(cell.cLo>=0 && cell.cHi>=0)
+                    value=std::max(value,(1.-cell.alphaC)*im(cell.r,cell.cLo)+cell.alphaC*im(cell.r,cell.cHi));
+                else if(cell.cLo>=0)value=std::max(value,im(cell.r,cell.cLo));
+                else if(cell.cHi>=0)value=std::max(value,im(cell.r,cell.cHi));
+                if(cell.rLo>=0 && cell.rHi>=0)
+                    value=std::max(value,(1.-cell.alphaR)*im(cell.rLo,cell.c)+cell.alphaR*im(cell.rHi,cell.c));
+                else if(cell.rLo>=0)value=std::max(value,im(cell.rLo,cell.c));
+                else if(cell.rHi>=0)value=std::max(value,im(cell.rHi,cell.c));
+                modelValues[i]=value;
             }
-            for(auto u:updates)im(u.first/p.cols,u.first%p.cols)=u.second;
-            return int(updates.size());
+            for(size_t i=0;i<p.compiledModel.size();i++){
+                const auto &cell=p.compiledModel[i];
+                im(cell.r,cell.c)=modelValues[i];
+            }
+            return int(p.compiledModel.size());
         }
         if(p.band()){
             if(!p.cells.empty() || (!p.bandRows.empty()&&!p.bandColumns.empty()))return 0;
             const bool row=!p.bandRows.empty();const auto &v=row?p.bandRows:p.bandColumns;
             if(!Profile::bounded(v,row?p.rows:p.cols))return 0;
+            thread_local std::vector<std::pair<int,double>> updates;
+            updates.clear();
             for(size_t i=0;i<v.size();){
                 size_t end=i;while(end+1<v.size()&&v[end+1]==v[end]+1)end++;
                 const int lower=v[i]-1,upper=v[end]+1;
-                for(size_t k=i;k<=end;k++)for(int x=0;x<(row?p.cols:p.rows);x++){
+                for(size_t k=i;k<=end;k++){
                     const double a=double(v[k]-lower)/(upper-lower);
-                    const double value=row?(1-a)*im(lower,x)+a*im(upper,x):(1-a)*im(x,lower)+a*im(x,upper);
-                    updates.push_back({row?v[k]*p.cols+x:x*p.cols+v[k],value});
+                    for(int x=0;x<(row?p.cols:p.rows);x++){
+                        const double value=row?(1-a)*im(lower,x)+a*im(upper,x):(1-a)*im(x,lower)+a*im(x,upper);
+                        updates.push_back({row?v[k]*p.cols+x:x*p.cols+v[k],value});
+                    }
                 }
                 i=end+1;
             }
             // Boundary values are all original samples, not successively repaired neighbors.
-            for(auto u:updates)im(u.first/p.cols,u.first%p.cols)=u.second;
+            for(const auto &u:updates)im(u.first/p.cols,u.first%p.cols)=u.second;
             return int(updates.size());
         }
-        for(auto c:p.cells){const int r=c.index/p.cols,x=c.index%p.cols;const auto n=neighborhood(im,r,x,c.delta);
-            if(im(r,x)-n.first>c.delta && n.second<=1)updates.push_back({c.index,n.first});}
+        if(p.cells.empty())return 0;
+        std::array<std::pair<int,double>,16> smallUpdates{};
+        size_t nSmall=0;
+        std::vector<std::pair<int,double>> heapUpdates;
+        for(auto c:p.cells){
+            const int r=c.index/p.cols,x=c.index%p.cols;
+            const auto n=neighborhood(im,r,x,c.delta);
+            if(im(r,x)-n.first>c.delta && n.second<=1){
+                if(p.cells.size()<=smallUpdates.size())smallUpdates[nSmall++]={c.index,n.first};
+                else heapUpdates.push_back({c.index,n.first});
+            }
+        }
         // Read all neighbors before changing anything; genuine spatial support wins.
-        for(auto u:updates)im(u.first/p.cols,u.first%p.cols)=u.second;
-        return int(updates.size());
+        for(size_t i=0;i<nSmall;i++)im(smallUpdates[i].first/p.cols,smallUpdates[i].first%p.cols)=smallUpdates[i].second;
+        for(const auto &u:heapUpdates)im(u.first/p.cols,u.first%p.cols)=u.second;
+        return int(nSmall+heapUpdates.size());
     }
 };
 } // namespace surface_touch

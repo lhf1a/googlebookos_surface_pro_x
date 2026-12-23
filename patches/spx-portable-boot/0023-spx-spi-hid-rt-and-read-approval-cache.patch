@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SPX Kernel Integration <noreply@localhost>
+Date: Wed, 23 Dec 2026 12:15:00 +0800
+Subject: [PATCH] HID: spi-hid: enable SPI controller RT pump and cache read_approval
+
+1. Request SPI controller realtime worker priority (`spi->rt = true` via
+   `spi_setup(spi)`) in `spi_hid_probe()` so `spi_controller->kworker`
+   runs under `SCHED_FIFO` without relying purely on userspace PID polling.
+2. Precompute `shid->read_approval` from `SPI_HID_DEFAULT_INPUT_REGISTER`
+   at probe and refresh it on `SPI_HID_REPORT_TYPE_DEVICE_DESC` instead of
+   re-encoding the read-approval buffer twice per interrupt in
+   `spi_hid_input_async()`.
+---
+ drivers/hid/spi-hid/spi-hid-core.c | 24 ++++++++++++------------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/hid/spi-hid/spi-hid-core.c b/drivers/hid/spi-hid/spi-hid-core.c
+--- a/drivers/hid/spi-hid/spi-hid-core.c
++++ b/drivers/hid/spi-hid/spi-hid-core.c
+@@ -150,18 +150,6 @@
+ 	shid->input_transfer[1].rx_buf = buf;
+ 	shid->input_transfer[1].len = length;
+ 
+-	/*
+-	 * Optimization opportunity: we really do not need the input_register
+-	 * field in struct spi_hid; we can calculate the read_approval field
+-	 * with default input_register value during probe and then re-calculate
+-	 * from spi_hid_parse_dev_desc. And then we can get rid of the below
+-	 * spi_hid_read_approval call which is run twice per interrupt.
+-	 *
+-	 * Long term, for spec v1.0, we'll be using the input_register value
+-	 * from device tree, not from the device descriptor.
+-	 */
+-	spi_hid_read_approval(shid->desc.input_register,
+-			shid->read_approval);
+ 	spi_message_init_with_transfers(&shid->input_message,
+ 			shid->input_transfer, 2);
+ 
+@@ -585,6 +573,8 @@
+ 		shid->attempts = 0;
+ 		raw = (struct spi_hid_device_desc_raw *) buf->content;
+ 		spi_hid_parse_dev_desc(raw, &shid->desc);
++		spi_hid_read_approval(shid->desc.input_register,
++				shid->read_approval);
+ 		if (!shid->hid) {
+ 			schedule_work(&shid->create_device_work);
+ 		} else {
+@@ -1492,6 +1482,13 @@
+ 	shid->power_state = SPI_HID_POWER_MODE_ACTIVE;
+ 	spi_set_drvdata(spi, shid);
+ 
++	spi->rt = true;
++	ret = spi_setup(spi);
++	if (ret) {
++		dev_err(dev, "Failed to setup SPI realtime priority: %d\n", ret);
++		goto err0;
++	}
++
+ 	ret = sysfs_create_files(&dev->kobj, spi_hid_attributes);
+ 	if (ret) {
+ 		dev_err(dev, "Unable to create sysfs attributes\n");
+@@ -1511,6 +1508,8 @@
+ 	* It will be overwritten later with value from device descriptor
+ 	*/
+ 	shid->desc.input_register = SPI_HID_DEFAULT_INPUT_REGISTER;
++	spi_hid_read_approval(shid->desc.input_register,
++			shid->read_approval);
+ 
+ 	mutex_init(&shid->lock);
+ 	init_completion(&shid->output_done);
+-- 
+2.43.0

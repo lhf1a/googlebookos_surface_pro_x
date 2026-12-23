@@ -43,7 +43,7 @@ def main():
                 for f in sorted(source.rglob('*')):
                     if f.is_file():h.update(f.relative_to(source).as_posix().encode());h.update(f.read_bytes())
                 deps[name]=h.hexdigest();(s/'subprojects'/name).symlink_to(source.resolve(),target_is_directory=True)
-            run(['meson','setup',w/'build',s,'--cross-file',a.cross_file,'--wrap-mode=nodownload','-Ddebug_tools=dump','-Dservice_manager=[]','-Db_lto=false'])
+            run(['meson','setup',w/'build',s,'--cross-file',a.cross_file,'--wrap-mode=nodownload','-Ddebug_tools=dump','-Dservice_manager=[]','-Db_lto=true',"-Dcpp_args=['-O3','-march=armv8.2-a','-mtune=cortex-a76']"])
             run(['ninja','-C',w/'build','-j6'])
             run(['aarch64-linux-gnu-strip','-o',w/'iptsd',w/'build/src/iptsd'])
             files['bin/iptsd']=(0o100755,(w/'iptsd').read_bytes())

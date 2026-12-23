@@ -175,6 +175,21 @@ class SpxEventWaitTests(unittest.TestCase):
                 rc = proc.wait(timeout=3)
         self.assertEqual(rc, 0)
 
+    def test_sched_pid_cli_validation_and_sched_other_on_self(self):
+        own_pid = str(os.getpid())
+        res = subprocess.run(
+            [str(self.host_bin), "--sched-pid", own_pid, "--sched-other"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(res.returncode, 0)
+
+        for bad_pid in ("0", "-1", "abc"):
+            bad = subprocess.run(
+                [str(self.host_bin), "--sched-pid", bad_pid, "--sched-other"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(bad.returncode, 2)
+
     def test_cross_compile_and_full_image_watcher_wiring(self):
         if not shutil.which("aarch64-linux-gnu-gcc"):
             self.skipTest("aarch64-linux-gnu-gcc not available")

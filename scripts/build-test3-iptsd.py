@@ -62,10 +62,11 @@ cpu_family = 'aarch64'
 cpu = 'aarch64'
 endian = 'little'
 [built-in options]
+cpp_args = ['-O3', '-march=armv8.2-a', '-mtune=cortex-a76']
 cpp_link_args = ['-static']
 """)
 build=stage/'build'
-cmd=['meson','setup',str(build),str(src),'--cross-file',str(cross),'--prefix=/usr','--wrap-mode=nodownload','-Ddebug_tools=dump','-Dservice_manager=[]','-Db_lto=false']
+cmd=['meson','setup',str(build),str(src),'--cross-file',str(cross),'--prefix=/usr','--wrap-mode=nodownload','-Ddebug_tools=dump','-Dservice_manager=[]','-Db_lto=true']
 if (build/'build.ninja').exists():cmd.append('--reconfigure')
 setup = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 print(setup.stdout, end='', flush=True)

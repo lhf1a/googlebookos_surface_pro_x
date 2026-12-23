@@ -24,11 +24,11 @@ def build(root, output=None):
         subprocess.run([str(tools/'zipalign'),'-f','-P','16','4',str(w/'unsigned.apk'),str(w/'aligned.apk')],check=True)
         subprocess.run([str(tools/'apksigner'),'sign','--ks',str(key),'--ks-pass','pass:android','--key-pass','pass:android','--out',str(w/'wizard.apk'),str(w/'aligned.apk')],check=True)
         subprocess.run([str(tools/'apksigner'),'verify',str(w/'wizard.apk')],check=True)
-        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O2','-Wall','-Wextra','-Werror',str(src/'profile-tool.cpp'),'-o',str(w/'profile-tool')],check=True)
+        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O3','-march=armv8.2-a','-mtune=cortex-a76','-Wall','-Wextra','-Werror',str(src/'profile-tool.cpp'),'-o',str(w/'profile-tool')],check=True)
         subprocess.run(['aarch64-linux-gnu-strip',str(w/'profile-tool')],check=True)
-        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O2','-Wall','-Wextra','-Werror',str(src/'noise-tool.cpp'),'-o',str(w/'noise-tool')],check=True)
+        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O3','-march=armv8.2-a','-mtune=cortex-a76','-Wall','-Wextra','-Werror',str(src/'noise-tool.cpp'),'-o',str(w/'noise-tool')],check=True)
         subprocess.run(['aarch64-linux-gnu-strip',str(w/'noise-tool')],check=True)
-        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O2','-Wall','-Wextra','-Werror',str(src/'tap-tool.cpp'),'-o',str(w/'tap-tool')],check=True)
+        subprocess.run(['aarch64-linux-gnu-g++','-std=c++17','-static','-O3','-march=armv8.2-a','-mtune=cortex-a76','-Wall','-Wextra','-Werror',str(src/'tap-tool.cpp'),'-o',str(w/'tap-tool')],check=True)
         subprocess.run(['aarch64-linux-gnu-strip',str(w/'tap-tool')],check=True)
         files={'bin/touch-tap-profile':(0o100755,(w/'tap-tool').read_bytes()),'etc/sq2-touch-calibration/wizard.apk':(0o100644,(w/'wizard.apk').read_bytes()),
                'bin/touch-noise-profile':(0o100755,(w/'noise-tool').read_bytes()),

@@ -222,6 +222,13 @@ tune_spi_touch_prio() {
             else
                 echo "SPI_PRIO_SKIPPED:${spi_name}:${pid}"
             fi
+            if [ "$proc_root" = /proc ] || [ "${SQ2_TEST_MOCK_SCHED:-0}" = 1 ]; then
+                if command -v spx-event-wait >/dev/null 2>&1; then
+                    spx-event-wait --sched-pid "$pid" --fifo 1 --uclamp-min "${SQ2_RT_UCLAMP_MIN:-384}" >/dev/null 2>&1 && echo "SPI_RT_SET:${spi_name}:${pid}" || true
+                elif command -v chrt >/dev/null 2>&1; then
+                    chrt -f -p 1 "$pid" >/dev/null 2>&1 && echo "SPI_RT_SET:${spi_name}:${pid}" || true
+                fi
+            fi
         fi
     done
     if [ -r "$run_root/iptsd.pid" ]; then
@@ -234,6 +241,13 @@ tune_spi_touch_prio() {
                         echo "IPTSD_PRIO_SET:${ipid}:${target_nice}"
                     else
                         echo "IPTSD_PRIO_SKIPPED:${ipid}"
+                    fi
+                    if [ "$proc_root" = /proc ] || [ "${SQ2_TEST_MOCK_SCHED:-0}" = 1 ]; then
+                        if command -v spx-event-wait >/dev/null 2>&1; then
+                            spx-event-wait --sched-pid "$ipid" --fifo 1 --uclamp-min "${SQ2_RT_UCLAMP_MIN:-384}" >/dev/null 2>&1 && echo "IPTSD_RT_SET:${ipid}" || true
+                        elif command -v chrt >/dev/null 2>&1; then
+                            chrt -f -p 1 "$ipid" >/dev/null 2>&1 && echo "IPTSD_RT_SET:${ipid}" || true
+                        fi
                     fi
                 fi
                 ;;

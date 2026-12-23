@@ -99,8 +99,8 @@ HYBRID_REPLACE_PROPS = {
 }
 HYBRID_UPSERT_PROPS = (
     ('debug.sf.use_phase_offsets_as_durations', '1'),
-    ('debug.sf.late.sf.duration', '10500000'),
-    ('debug.sf.late.app.duration', '12500000'),
+    ('debug.sf.late.sf.duration', '8500000'),
+    ('debug.sf.late.app.duration', '11500000'),
     ('debug.sf.early.sf.duration', '12500000'),
     ('debug.sf.early.app.duration', '14500000'),
     ('debug.sf.earlyGl.sf.duration', '13500000'),
@@ -924,6 +924,16 @@ EVENT_WATCHER_HELPERS = (
     'lab-input-posture',
     'touch-resume-watch',
 )
+TOUCH_RUNTIME_HELPERS = (
+    'touch-services',
+    'refresh-iptsd-input-nodes',
+)
+TOUCH_IDC_FILES = (
+    'IPTSD_Virtual_Touchscreen_045E_0C21.idc',
+    'IPTSD_Virtual_Touchscreen_045E_0996.idc',
+    'IPTSD_Virtual_Stylus_045E_0C21.idc',
+    'IPTSD_Virtual_Stylus_045E_0996.idc',
+)
 
 
 def build_event_wait(output=None):
@@ -1162,6 +1172,29 @@ def install_event_watchers(records, bodies, event_wait_bytes=None):
         records['bin/' + name] = new_record(0o100755)
 
 
+def install_touch_runtime_helpers(records, bodies):
+    """Sync committed touch startup/node-refresh helpers into the runtime image."""
+    for name in TOUCH_RUNTIME_HELPERS:
+        helper = (ROOT / 'probe/test2' / name).read_bytes().replace(b'\r\n', b'\n')
+        subprocess.run(['sh', '-n'], input=helper, check=True, capture_output=True)
+        bodies['bin/' + name] = helper
+        records['bin/' + name] = new_record(0o100755)
+
+
+def install_touch_idc(records, bodies):
+    """Install SQ1/SQ2 IPTSD virtual touchscreen and stylus Android IDC files."""
+    for d in ('etc/googlebook-security', 'etc/googlebook-security/usr', 'etc/googlebook-security/usr/idc'):
+        records.setdefault(d, new_record(0o040755))
+        bodies.setdefault(d, b'')
+    for name in TOUCH_IDC_FILES:
+        src = ROOT / 'configs/idc' / name
+        raw = src.read_bytes().replace(b'\r\n', b'\n')
+        require(bool(raw.strip()), 'Empty touch IDC config: ' + name)
+        key = f'etc/googlebook-security/usr/idc/{name}'
+        bodies[key] = raw
+        records[key] = new_record(0o100644)
+
+
 def install_ksu_userspace(records, bodies, ksu_userspace):
     """Replace bundled etc/sq2-ksu/{ksud,manager-verified.apk} and ksu-framework-boot for upgraded KSU kernels."""
     if not ksu_userspace:
@@ -1288,7 +1321,9 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
     install_display_compat(records, bodies)
     install_powerhint(records, bodies)
     install_task_profiles(records, bodies)
+    install_touch_idc(records, bodies)
     install_event_watchers(records, bodies, (compiled_helpers or {}).get('bin/spx-event-wait'))
+    install_touch_runtime_helpers(records, bodies)
     for helper_name, helper_rel in (
         ('bin/el2-rmtfs-start', 'probe/virtualization/el2-rmtfs-start'),
         ('bin/lte-unit-guard', 'probe/lte/lte-unit-guard'),
@@ -1307,15 +1342,23 @@ def assemble_runtime(private, output, compiled=None, graphics='hybrid', ksu_modu
     # binary remains the fixed private runtime input (not the old touch cache).
     bodies['bin/touch-calibration-boot'] = (ROOT/'probe/test2/touch-calibration-boot').read_bytes().replace(b'\r\n',b'\n')
     records.setdefault('bin/touch-calibration-boot', new_record(0o100755))
-    # Rebuild the default wizard instead of retaining a stale private-runtime APK.
+    # Rebuild the default wizard and C++ touch runtime tools instead of retaining stale private-runtime binaries.
     wizard = 'etc/sq2-touch-calibration/wizard.apk'
     compiled_helpers = compiled_helpers or {}
     if wizard in compiled_helpers:
         mode, bodies[wizard] = 0o100644, compiled_helpers[wizard]
+        records[wizard] = new_record(mode)
     else:
         touch_files, _ = module('full_image_touch', 'build-touch-calibration.py').build(ROOT)
-        mode, bodies[wizard] = touch_files[wizard]
-    records[wizard] = new_record(mode)
+        for touch_key in (
+            wizard,
+            'bin/touch-tap-profile',
+            'bin/touch-noise-profile',
+            'bin/touch-calibration-profile',
+        ):
+            if touch_key in touch_files:
+                mode, bodies[touch_key] = touch_files[touch_key]
+                records[touch_key] = new_record(mode)
     wifi_hal = 'etc/googlebook-security/lib64/libsq2-wifi-hal.so'
     if wifi_hal in compiled_helpers:
         bodies[wifi_hal] = compiled_helpers[wifi_hal]
@@ -1798,6 +1841,7 @@ def build(args, compile_kernel):
     dt.write_bytes(module('spx_spmi_pdc_dt', 'prepare-spx-spmi-pdc-dtb.py').prepare(dt.read_bytes()))
     dt.write_bytes(module('spx_cpu_eas_dt', 'prepare-spx-cpu-eas-dtb.py').prepare(dt.read_bytes()))
     dt.write_bytes(module('spx_gpu_bw_dt', 'prepare-spx-gpu-bw-dtb.py').prepare(dt.read_bytes()))
+    dt.write_bytes(module('spx_spi_hid_dt', 'prepare-spx-spi-hid-dtb.py').prepare(dt.read_bytes()))
     lid_dt = module('spx_lid_dt', 'prepare-spx-lid-dtb.py')
     hall_lid_enabled = bool(
         (args.kernel_mode == 'source' or getattr(args, 'enable_hall_lid', False))

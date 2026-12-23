@@ -1,6 +1,7 @@
 on early-init
     restorecon /vendor/etc/task_profiles.json
     restorecon /vendor/etc/powerhint.json
+    restorecon_recursive /vendor/usr/idc
 
 # Preserve the video transfer function reported by the decoder through composition.
 on init

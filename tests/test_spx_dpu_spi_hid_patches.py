@@ -29,6 +29,7 @@ DPU_PATCH = ROOT / "patches/drm-618-dpu-crtc-kickoff/0001-drm-msm-dpu-count-pend
 DISPCC_PATCH = ROOT / "patches/spx-portable-boot/0008-clk-qcom-dispcc-sm8250-no-init-park-mdp.patch"
 SPI_HID_IRQ_PATCH = ROOT / "patches/spx-portable-boot/0004-spx-spi-hid-clear-pending-irq.patch"
 SPI_HID_ROBUST_PATCH = ROOT / "patches/spx-portable-boot/0009-spx-spi-hid-cold-boot-robustness.patch"
+SPI_HID_RT_CACHE_PATCH = ROOT / "patches/spx-portable-boot/0023-spx-spi-hid-rt-and-read-approval-cache.patch"
 
 _DEFAULT_SOURCES = Path.home() / "spx-full-image/kernel-20261110-v6-sources"
 KSRC = Path(os.environ.get("SPX_KERNEL_SRC", str(_DEFAULT_SOURCES / "kernel")))
@@ -233,6 +234,26 @@ class SpxSpiHidRobustnessTests(unittest.TestCase):
             self.assertEqual(r9.returncode, 0, r9.stdout + r9.stderr)
             return target.read_text()
 
+    def _apply_spi_hid_rt_cache_series_to_baseline(self):
+        src = extract_new_file_from_baseline("drivers/hid/spi-hid/spi-hid-core.c")
+        with tempfile.TemporaryDirectory(prefix="spx-spihid-rt-") as td:
+            td = Path(td)
+            target = td / "drivers/hid/spi-hid/spi-hid-core.c"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(src)
+
+            p0004 = td / "0004-spi-hid-only.patch"
+            p0004.write_text(extract_spi_hid_hunk_from_0004())
+            for patch_path in (p0004, SPI_HID_ROBUST_PATCH, SPI_HID_RT_CACHE_PATCH):
+                r = subprocess.run(
+                    ["patch", "-p1", "--batch", "--forward", "--fuzz=0", "-i", str(patch_path)],
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return target.read_text()
+
     def test_spi_hid_robustness_applies_and_preserves_d3_and_s2idle(self):
         patched = self._apply_spi_hid_series_to_baseline()
 
@@ -433,6 +454,232 @@ int main(void) {
                 text=True,
             )
             subprocess.run([str(bin_file)], check=True, capture_output=True, text=True)
+
+    def test_spi_hid_0023_applies_and_caches_read_approval(self):
+        patched = self._apply_spi_hid_rt_cache_series_to_baseline()
+        async_fn = extract_c_function(patched, "spi_hid_input_async")
+        self.assertNotIn("spi_hid_read_approval", async_fn)
+
+        report_fn = extract_c_function(patched, "spi_hid_process_input_report")
+        self.assertIn("spi_hid_parse_dev_desc(raw, &shid->desc);", report_fn)
+        self.assertIn("spi_hid_read_approval(shid->desc.input_register", report_fn)
+
+        probe_fn = extract_c_function(patched, "spi_hid_probe")
+        self.assertIn("spi->rt = true;", probe_fn)
+        self.assertIn("ret = spi_setup(spi);", probe_fn)
+        self.assertIn("spi_hid_read_approval(shid->desc.input_register", probe_fn)
+
+    def test_spi_hid_0023_host_c_rt_and_approval_cache_behavior(self):
+        if shutil.which("gcc") is None:
+            self.skipTest("gcc not available")
+        patched = self._apply_spi_hid_rt_cache_series_to_baseline()
+        async_fn = extract_c_function(patched, "spi_hid_input_async")
+        report_fn = extract_c_function(patched, "spi_hid_process_input_report")
+        probe_head = patched.index("static int spi_hid_probe(")
+        probe_req_irq = patched.index("\tshid->pinctrl = devm_pinctrl_get(dev);", probe_head)
+        probe_prefix = patched[probe_head:probe_req_irq] + "\t(void)irqflags;\n\treturn 0;\nerr1: err0:\n\treturn ret;\n}\n"
+
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+#define GFP_KERNEL 0
+#define EINVAL 22
+#define ENOMEM 12
+#define ENODEV 19
+#define EPROBE_DEFER 517
+#define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
+#define PTR_ERR(p) ((long)(intptr_t)(p))
+#define fallthrough __attribute__((fallthrough))
+#define trace_spi_hid_process_input_report(s) ((void)(s))
+#define SPI_HID_READ_APPROVAL_LEN 5
+#define SPI_HID_DEFAULT_INPUT_REGISTER 0x1000
+#define SPI_HID_POWER_MODE_ACTIVE 0
+#define SPI_HID_HEARTBEAT_REPORT_ID 0xfe
+#define SPI_HID_REPORT_TYPE_DATA 1
+#define SPI_HID_REPORT_TYPE_RESET_RESP 2
+#define SPI_HID_REPORT_TYPE_DEVICE_DESC 3
+#define SPI_HID_REPORT_TYPE_COMMAND_RESP 4
+#define SPI_HID_REPORT_TYPE_GET_FEATURE_RESP 5
+#define SPI_HID_REPORT_TYPE_REPORT_DESC 6
+
+struct kobject { int dummy; };
+struct device { struct kobject kobj; };
+struct spi_device { struct device dev; int irq; bool rt; };
+struct spi_transfer { const void *tx_buf; void *rx_buf; size_t len; };
+struct spi_message { void (*complete)(void *); void *context; };
+struct spi_hid_input_header { int report_type; u16 report_length; };
+struct spi_hid_input_body { u16 content_length; u8 content_id; };
+struct spi_hid_input_buf { u8 header[4]; u8 body[4]; u8 content[64]; };
+struct spi_hid_device_desc_raw { u16 input_register; };
+struct spi_hid_desc { u16 input_register; };
+struct spi_hid {
+    struct spi_device *spi;
+    u8 power_state;
+    u32 device_descriptor_register;
+    struct spi_hid_desc desc;
+    u8 read_approval[SPI_HID_READ_APPROVAL_LEN];
+    struct spi_transfer input_transfer[2];
+    struct spi_message input_message;
+    int lock;
+    int output_done;
+    void *supply;
+    void *pinctrl;
+    int reset_work, create_device_work, refresh_device_work;
+    int hid;
+    int attempts;
+    bool ready;
+    int bus_error_count, bus_last_error;
+};
+
+static int spi_hid_attributes[1];
+static int approval_calls;
+static int setup_calls;
+static int spi_async_calls;
+static struct spi_hid *last_shid;
+
+#define dev_err(d, ...) ((void)(d))
+#define dev_warn(d, ...) ((void)(d))
+#define dev_dbg(d, ...) ((void)(d))
+#define mutex_init(m) ((void)(m))
+#define init_completion(c) ((void)(c))
+#define schedule_work(w) ((void)(w))
+#define spi_set_drvdata(spi, drv) do { last_shid = (drv); (void)(spi); } while (0)
+#define sysfs_create_files(k, a) ((void)(k), (void)(a), 0)
+#define device_property_read_u32(d, p, out) (*(out) = 0x0001, (void)(d), (void)(p), 0)
+#define devm_kzalloc(d, sz, g) ((void)(d), (void)(g), calloc(1, sz))
+#define devm_pinctrl_get(d) ((void *)(intptr_t)1)
+static void *devm_regulator_get(struct device *d, const char *n) { (void)d; (void)n; return (void *)(intptr_t)1; }
+static int spi_setup(struct spi_device *spi) { (void)spi; setup_calls++; return 0; }
+static void spi_hid_read_approval(u32 reg, u8 *buf) {
+    approval_calls++;
+    buf[0] = 0x0b;
+    buf[1] = (u8)((reg >> 8) & 0xff);
+    buf[2] = (u8)(reg & 0xff);
+    buf[3] = 0;
+    buf[4] = 0;
+}
+static void spi_hid_populate_input_header(u8 *h, struct spi_hid_input_header *out) {
+    out->report_type = h[0];
+    out->report_length = 8;
+}
+static void spi_hid_populate_input_body(u8 *b, struct spi_hid_input_body *out) {
+    (void)b; out->content_length = 4; out->content_id = 1;
+}
+static void spi_hid_parse_dev_desc(struct spi_hid_device_desc_raw *raw, struct spi_hid_desc *desc) {
+    desc->input_register = raw->input_register;
+}
+static int spi_hid_input_report_handler(struct spi_hid *s, struct spi_hid_input_buf *b) { (void)s; (void)b; return 0; }
+static int spi_hid_response_handler(struct spi_hid *s, struct spi_hid_input_buf *b) { (void)s; (void)b; return 0; }
+static void spi_message_init_with_transfers(struct spi_message *m, struct spi_transfer *t, int n) { (void)m; (void)t; (void)n; }
+#define trace_spi_hid_input_async(...) ((void)0)
+static int spi_async(struct spi_device *spi, struct spi_message *m) { (void)spi; (void)m; spi_async_calls++; return 0; }
+""" + async_fn + "\n" + report_fn + "\n" + probe_prefix + r"""
+int main(void) {
+    struct spi_device spi;
+    memset(&spi, 0, sizeof(spi));
+    spi.irq = 42;
+    assert(spi_hid_probe(&spi) == 0);
+    assert(last_shid != NULL);
+    assert(spi.rt == true);
+    assert(setup_calls == 1);
+    assert(approval_calls == 1);
+    assert(last_shid->read_approval[1] == 0x10 && last_shid->read_approval[2] == 0x00);
+
+    /* Per-IRQ spi_hid_input_async must NOT recompute read_approval */
+    u8 buf[8];
+    assert(spi_hid_input_async(last_shid, buf, sizeof(buf), NULL) == 0);
+    assert(spi_async_calls == 1);
+    assert(approval_calls == 1);
+
+    /* Device descriptor update refreshes cached read_approval once */
+    struct spi_hid_input_buf in;
+    memset(&in, 0, sizeof(in));
+    in.header[0] = SPI_HID_REPORT_TYPE_DEVICE_DESC;
+    struct spi_hid_device_desc_raw *raw = (struct spi_hid_device_desc_raw *)in.content;
+    raw->input_register = 0x2000;
+    assert(spi_hid_process_input_report(last_shid, &in) == 0);
+    assert(approval_calls == 2);
+    assert(last_shid->read_approval[1] == 0x20 && last_shid->read_approval[2] == 0x00);
+
+    free(last_shid);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="spx-spihid-0023-") as td:
+            c_file = Path(td) / "test.c"
+            bin_file = Path(td) / "test"
+            c_file.write_text(harness)
+            subprocess.run(
+                ["gcc", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(c_file), "-o", str(bin_file)],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run([str(bin_file)], check=True, capture_output=True, text=True)
+
+    def test_prepare_spx_spi_hid_dtb_and_wiring(self):
+        import importlib.util
+        import struct
+        import libfdt
+
+        if shutil.which("dtc") is None:
+            self.skipTest("dtc not available")
+
+        spec = importlib.util.spec_from_file_location("spi_hid_dt", ROOT / "scripts/prepare-spx-spi-hid-dtb.py")
+        spi_hid_dt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spi_hid_dt)
+
+        dts = """/dts-v1/;
+/memreserve/ 0x99000000 0x1400000;
+/ {
+    compatible = "microsoft,surface-pro-x", "qcom,sc8180x";
+    soc@0 {
+        spi@884000 {
+            touchscreen@0 {
+                compatible = "hid-over-spi";
+                spi-max-frequency = <12500000>;
+            };
+        };
+    };
+};
+"""
+        with tempfile.TemporaryDirectory(prefix="spx-spihid-dt-") as td:
+            src = Path(td) / "t.dts"
+            dst = Path(td) / "t.dtb"
+            src.write_text(dts)
+            subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", str(dst), str(src)], check=True)
+            raw = dst.read_bytes()
+
+        patched = spi_hid_dt.prepare(raw)
+        fdt = libfdt.Fdt(patched)
+        off = fdt.path_offset("/soc@0/spi@884000/touchscreen@0")
+        hz = struct.unpack(">I", bytes(fdt.getprop(off, "spi-max-frequency")))[0]
+        self.assertEqual(hz, 19_200_000)
+        self.assertEqual(spi_hid_dt.prepare(patched), patched)
+
+        # Does not downgrade higher frequencies
+        self.assertEqual(spi_hid_dt.prepare(patched, target_hz=12_500_000), patched)
+
+        # Wired into scripts/full_image.py
+        fi_text = (ROOT / "scripts/full_image.py").read_text()
+        self.assertIn("prepare-spx-spi-hid-dtb.py", fi_text)
+
+        board_dts = ROOT / "private/build-inputs/kernel-6.18/board.dts"
+        if board_dts.is_file():
+            with tempfile.TemporaryDirectory(prefix="spx-spihid-board-") as td:
+                dst = Path(td) / "board.dtb"
+                subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", str(dst), str(board_dts)], check=True)
+                b_patched = spi_hid_dt.prepare(dst.read_bytes())
+                bfdt = libfdt.Fdt(b_patched)
+                off = bfdt.path_offset("/soc@0/geniqup@8c0000/spi@884000/hid@0")
+                bhz = struct.unpack(">I", bytes(bfdt.getprop(off, "spi-max-frequency")))[0]
+                self.assertEqual(bhz, 19_200_000)
 
 
 class SpxIptsdAndSpeakerDocsTests(unittest.TestCase):
