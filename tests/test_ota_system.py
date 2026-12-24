@@ -982,6 +982,8 @@ esac
             self.assertIn('EFI/SPX/LTE/*', helper_src)
             self.assertIn('super_delta_source_mismatch', helper_src)
             self.assertIn('/etc/sq2-ssd-super-slices', helper_src)
+            self.assertIn('ERR:delta_preflight_tool_unavailable', helper_src)
+            self.assertNotIn('cpio -id bin/spx-ota-tool', helper_src)
 
     def test_ota_preserves_device_lte_fsg_cache_on_esp(self):
         self.assertTrue(ota_pkg.is_preserved_esp_path('EFI/SPX/LTE/12345678-1234-1234-1234-123456789abc.bin'))

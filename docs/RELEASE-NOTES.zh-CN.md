@@ -16,7 +16,8 @@
 - **选包与升级说明**：
   - **`v0.9.9`–`v1.0.5`**（`286.R2`，含 `3,460 MiB` 内置盘安装用户）：请选择 **`surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.1.tar.gz`** 或 **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** 并选择**保留用户数据**。
   - **`v1.1.0`** 或更早版本（`273.R1` / `v0.7.0`）：请选择 **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** 并选择**保留用户数据**（因 `v1.1.1` 将 `301.R2` `super` 改为 `4 KiB` 紧排，`ota-esp-v1.1.1` 仅适用于已处于 `v1.1.1` 的设备）。
-- **验证范围说明**：全部主机单元测试、`spx_ssc_test`（ASan/UBSan）、隐私与签名审计、以及全路径模拟保留数据升级均已通过（含用真实 `v1.0.5` OTA 运行时在 `3,460 MiB` `286.R2` `super` 上模拟 `ota-super-delta`、`ota-full` 与 `generic.img.gz` 零尾校验，以及 `v1.1.0 → v1.1.1` `ota-full` 升级）。本版最终产物尚未在 SQ1/SQ2 实机上刷入验证。
+- **验证范围说明**：全部主机单元测试、`spx_ssc_test`（ASan/UBSan）、隐私与签名审计、以及全路径模拟保留数据升级均已通过（含用真实 `v1.0.5` OTA 运行时在 `3,460 MiB` `286.R2` `super` 上模拟 `ota-super-delta`、`ota-full` 与 `generic.img.gz` 零尾校验，以及 `v1.1.0 → v1.1.1` `ota-full` 升级）。已在实机 Surface Pro X SQ1（`poipu`）上完成 `v1.1.0 → v1.1.1`（`ota-full` 保留数据，总耗时约 10 分钟）冷启验证，确认 `ro.soc.model=Microsoft SQ1`、6 个 `4 KiB` 对齐 loop 切片、`SurfaceAdvancedControl 10 / 2.8`、`super_bytes=4294967296`、`last_status=OK`、`surfaceflinger`/`sq2-radio`/`iptsd` 正常及 `ota-esp-v1.1.1` 预检兼容。存量 `3,460 MiB` 物理机（`v0.9.9`–`v1.0.5`）的实机验证仍待社区反馈。
+- **离线升级重要提示**：`ota-full` / `ota-super-delta` 离线刷写 + 首次开机缓存重建**总耗时约 10 分钟**。在没有屏幕 OTA 进度提示的旧版本上，期间可能长时间黑屏或静止无提示——**请务必接通电源耐心等待，切勿强制断电或长按关机**。
 
 ---
 
