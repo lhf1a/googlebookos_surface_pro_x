@@ -4,6 +4,22 @@ Prebuilt disk images (`*.img.gz`), super-delta OTA packages (`*-ota-super-delta-
 
 ---
 
+## v1.1.1 (2026-12-24)
+
+- **Fix `super_partition_too_small` on `v0.9.9`–`v1.0.5` Internal-Disk Installs (`scripts/disk_image.py`, `scripts/build_ota_package.py`, `probe/ota/spx-internal-install`)**:
+  - Previously, USB LiveCD "Install to Internal Disk" (`spx-internal-install`) sized the new internal GPT `super` partition from the compacted payload floor recorded in `/etc/sq2-ssd-partitions` (`3,460 MiB` on `286.R2` / `v0.9.9`–`v1.0.5`) instead of keeping the USB disk's full `4,096 MiB` `super` partition. When `v1.1.0` (`301.R2`) aligned slices at `1 MiB`, `super` grew to `3,462 MiB`, triggering `super_partition_too_small` on both `super-delta` and `ota-full`.
+  - `_a` EROFS slices inside `super` are now packed on `4 KiB` boundaries (starting at `1 MiB`, final `super` rounded up to `1 MiB`), reducing `301.R2` compacted `super` to `3,460 MiB` (`3,628,072,960 B`) so affected `3,460 MiB` devices upgrade directly in-place without repartitioning or wiping data. `spx-internal-install` now preserves the source disk's full `super` capacity (with a `4,096 MiB` minimum headroom floor on `>= 1 GiB` system images).
+  - `build_ota_package.py` emits both `1 MiB`-aligned and `4 KiB`-aligned candidate source offsets for `super-delta`, and reads `super_payload_bytes` from fresh build manifests so `--mode full` matches `super_sha256` and `ota-super-delta` identically.
+- **Touch, SPI-HID & Input Latency Optimization (`ddaa52c`)**: Added `spi-hid` RT pump and `read_approval` caching patch (`0023`), `19.2 MHz` TCXO step DT tuning, `SCHED_FIFO` prio 1 + `uclamp.min=384` for `iptsd` and SPI workers via `spx-event-wait`, `-O3` LTO builds for `iptsd` and touch-calibration tools, distance-adaptive EMA smoothing, adaptive noise/tap refinements, `IPTSD_Virtual_*.idc` device mappings, and SurfaceFlinger touch duration tuning.
+- **SQ1 SoC Label Fix (`probe/test2/apply-device-info`)**: Detects `Microsoft SQ1` vs `Microsoft SQ2` from `/proc/device-tree/model` instead of hardcoding `ro.soc.model=Microsoft SQ2` on SQ1 units.
+- **OTA UI & Windows ADB Tooling (`SurfaceAdvancedControl` `v10 / 2.8`, `tools/Upgrade-GooglebookViaAdb.ps1`)**: Fixed `super-delta` baseline mismatch warning and install button blocking in `SystemUpdateActivity`, added localized `insufficient_data_space` / `unsupported_super_delta_runtime` messages, and synced `SUPER_MODE=delta` parsing, pre-flight slice SHA-256 checks, and `/data` space calculations into `Upgrade-GooglebookViaAdb.ps1`.
+- **Upgrade Guide**:
+  - From `v0.9.9`–`v1.0.5` (`286.R2`, including `3,460 MiB` internal-disk installs): use **`surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.1.tar.gz`** or **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** with **Keep user data**.
+  - From **`v1.1.0`** or pre-`v0.9.9` (`273.R1` / `v0.7.0`): use **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** with **Keep user data** (note: `v1.1.1` changes the `301.R2` `super` layout to `4 KiB` slice packing, so `ota-esp-v1.1.1` only matches devices already on `v1.1.1`).
+- **Verification Scope**: Host unit tests, ASan/UBSan `spx_ssc_test`, privacy/signing audits, and simulated keep-data upgrades passed (including real `v1.0.5` OTA runtime upgrading a `3,460 MiB` `286.R2` `super` via `ota-super-delta`, `ota-full`, and zero-tail `generic.img.gz`, plus `v1.1.0 -> v1.1.1` via `ota-full`). Hardware validation of these exact `v1.1.1` archives on SQ1/SQ2 remains pending community confirmation.
+
+---
+
 ## v1.1.0 (2026-12-22)
 
 - **Upstream Base Update**: Upgraded the Android 17 base to `CL3B.260622.301.R2 / 17068098` (security patch `2026-12-01`). The compacted `super` image is `3,462 MiB`, preserving compatibility with legacy 5-partition and 39-partition layouts. Includes a `super-delta` OTA package for direct incremental upgrades from `286.R2` (`v1.0.0`–`v1.0.5`).

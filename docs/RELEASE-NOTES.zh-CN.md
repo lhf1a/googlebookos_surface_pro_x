@@ -4,6 +4,22 @@
 
 ---
 
+## v1.1.1 (2026-12-24)
+
+- **修复 `v0.9.9`–`v1.0.5` 内置盘安装用户升级报 `super_partition_too_small`（`scripts/disk_image.py`、`scripts/build_ota_package.py`、`probe/ota/spx-internal-install`）**：
+  - 根因：USB LiveCD「安装到内置硬盘」（`spx-internal-install`）此前按 `/etc/sq2-ssd-partitions` 中记录的紧缩载荷下界（`286.R2` / `v0.9.9`–`v1.0.5` 为 `3,460 MiB`）创建新盘 `super` 分区，未保留源盘 `4,096 MiB` 容量；而 `v1.1.0`（`301.R2`）按 `1 MiB` 对齐切片后 `super` 变为 `3,462 MiB`（多 2 MiB），导致 `super-delta` 与 `ota-full` 均报 `super_partition_too_small`。
+  - 修复：将 `super` 内 `_a` EROFS 切片对齐改为 `4 KiB`（首个切片仍从 `1 MiB` 起，总大小按 `1 MiB` 向上取整），使 `301.R2` 紧缩 `super` 降至 **`3,460 MiB`（`3,628,072,960 B`）**，受影响的存量 `3,460 MiB` 用户无需重划分区或清数据即可直接升级。同时修复 `spx-internal-install`，保留源盘完整 `super` 容量（且对 `>= 1 GiB` 镜像保证至少 `4,096 MiB` 预留空间）。
+  - `build_ota_package.py` 的 `super-delta` 现在同时输出 `1 MiB` 与 `4 KiB` 对齐的源切片候选偏移，并优先读取构建清单中的 `super_payload_bytes`，保证 `ota-full` 与 `ota-super-delta` 大小与 `super_sha256` 严格一致。
+- **触控、SPI-HID 与输入响应优化（`ddaa52c`）**：合入 `spi-hid` RT 泵与 `read_approval` 缓存补丁（`0023`）、`19.2 MHz` TCXO DT 调整、`spx-event-wait` 为 `iptsd` 与 SPI 工作线程启用 `SCHED_FIFO` 优先级 1 + `uclamp.min=384`、`-O3` LTO 构建 `iptsd` 与校准工具、距离自适应 EMA 平滑、噪声/误触算法改进、`IPTSD_Virtual_*.idc` 映射及 SurfaceFlinger 触控时长调优。
+- **修复 SQ1 机型芯片型号显示（`probe/test2/apply-device-info`）**：改为从 `/proc/device-tree/model` 动态识别 `Microsoft SQ1` / `Microsoft SQ2`，不再在 SQ1 上硬编码显示 `Microsoft SQ2`。
+- **OTA UI 与 Windows ADB 脚本修复（`SurfaceAdvancedControl` `v10 / 2.8`、`tools/Upgrade-GooglebookViaAdb.ps1`）**：修复 `SystemUpdateActivity` 对 `super-delta` 基线不匹配时的误报与按钮未拦截问题，补充 `insufficient_data_space` / `unsupported_super_delta_runtime` 中英文提示；在 Windows `Upgrade-GooglebookViaAdb.ps1` 中补齐 `SUPER_MODE=delta` 解析、刷写 ESP 前源切片 SHA-256 校验及 `/data` 空间计算公式。
+- **选包与升级说明**：
+  - **`v0.9.9`–`v1.0.5`**（`286.R2`，含 `3,460 MiB` 内置盘安装用户）：请选择 **`surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.1.tar.gz`** 或 **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** 并选择**保留用户数据**。
+  - **`v1.1.0`** 或更早版本（`273.R1` / `v0.7.0`）：请选择 **`surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz`** 并选择**保留用户数据**（因 `v1.1.1` 将 `301.R2` `super` 改为 `4 KiB` 紧排，`ota-esp-v1.1.1` 仅适用于已处于 `v1.1.1` 的设备）。
+- **验证范围说明**：全部主机单元测试、`spx_ssc_test`（ASan/UBSan）、隐私与签名审计、以及全路径模拟保留数据升级均已通过（含用真实 `v1.0.5` OTA 运行时在 `3,460 MiB` `286.R2` `super` 上模拟 `ota-super-delta`、`ota-full` 与 `generic.img.gz` 零尾校验，以及 `v1.1.0 → v1.1.1` `ota-full` 升级）。本版最终产物尚未在 SQ1/SQ2 实机上刷入验证。
+
+---
+
 ## v1.1.0 (2026-12-22)
 
 - **上游底包更新**：Android 17 系统底包升级至 `CL3B.260622.301.R2 / 17068098`（安全补丁 `2026-12-01`），紧缩 `super` 为 `3,462 MiB`，继续兼容存量 5 分区与 39 分区布局；新增从 `286.R2`（`v1.0.0`–`v1.0.5`）直接升级的 `super-delta` 增量 OTA 包。
