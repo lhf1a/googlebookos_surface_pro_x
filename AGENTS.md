@@ -41,7 +41,7 @@
 ## 设备与凭据
 
 - 写盘前动态确认目标盘、ESP 标记、UUID 和 root 来源；不碰工作站系统盘，不盲删、不格式化。
-- 实验室 SSH 身份、密码/shadow、Wi-Fi、FSG/NV 校准及本地签名证书（`private/**/*.keystore`）只留在 `private/` 且不进 Git；含身份镜像不得作为匿名公共镜像发布。
+- 实验室 SSH 身份、密码/shadow、Wi-Fi、FSG/NV 校准及本地签名证书/密钥（`private/**/*.keystore`、`private/ota-signing/ota-rsa-*.pem`）只留在 `private/` 且不进 Git，并需保持两地私有云端备份（无外链分享）；含身份镜像不得作为匿名公共镜像发布。
 
 ## 文档
 

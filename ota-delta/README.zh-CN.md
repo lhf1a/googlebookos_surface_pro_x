@@ -16,3 +16,10 @@
 3. 点击 **检查在线更新**：
    - 在旧内核/initramfs 上（`ota_bridge_version=1`），会自动匹配兼容的 `super-delta` / `ota-esp` 过渡包；
    - 在后续集成 `hpatchz` 的版本上（`ota_bridge_version=2`），会自动匹配 **HDiffPatch 极简差分包**（通常仅数 MB～数十 MB）。
+
+## 发布流程（大版本全量 + 小版本差分）
+
+- **大版本 / 底包变更（`1.x.0`）**：完整构建并发布全量镜像（网盘）与版本 Release → 在 `scripts/build_ota_delta_catalog.py` 登记版本与迁移边 → 运行 `python3 scripts/build_ota_delta_catalog.py --threads 64` → 上传差分包与更新后的 `SHA256SUMS` 到 `ota-delta-store`（确认 `isDraft=false`）→ 提交推送 `ota-delta/`。
+- **小版本补丁（`1.x.y`，`super` 未变）**：无需发布 3.5 GiB 整盘镜像或 3.2 GiB `ota-full`，仅构建更新后的 `ota-esp` → 更新 `VERSIONS_META` 与 `DELTA_EDGES` → 运行 `--threads 64` 生成并校验极简差分包 → 仅上传新差分包与 `SHA256SUMS` 到 `ota-delta-store` → 提交推送 `ota-delta/`。
+
+完整流程、验收清单与密钥备份规范见 [docs/OTA-HANDOFF.zh-CN.md](../docs/OTA-HANDOFF.zh-CN.md)。

@@ -178,9 +178,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDu
 2. GRUB 菜单默认启动 Android 17 桌面，也可选择救援模式或关机。
 3. 首次启动会自动跳过初始向导并运行触控校准向导，进入桌面最长可能需要约 15 分钟，请保持供电。
 
-### 4. 已有系统的升级（OTA 与 ADB）
+### 4. 已有系统的升级（在线差分 OTA、本地包与 ADB）
 
-- **设备端 OTA 升级**：打开 **系统设置 -> 系统更新**（或 **高级设置 -> 系统更新**），选择 `.tar.gz` 升级包或 `.img` / `.img.gz` 整盘镜像，可选择 **保留用户数据**（保留 `/data`、触控校准、设置与 `grub.cfg`）或 **清除数据并重装**。
+- **在线差分更新（推荐）**：`v1.0.0`–`v1.1.1` 用户可先从 Release [`ota-delta-store`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/ota-delta-store) 覆盖安装 `SurfaceAdvancedControl-v2.9.apk`（同签名、无需卸载），再打开 **系统设置 -> 系统更新**（或 **高级设置 -> 系统更新**）点击 **检查更新**；索引与差分计算表见 [ota-delta/](ota-delta/README.zh-CN.md)。
+- **本地 OTA 升级**：在系统更新页选择 `.tar.gz` 升级包或 `.img` / `.img.gz` 整盘镜像，可选择 **保留用户数据**（保留 `/data`、触控校准、设置与 `grub.cfg`）或 **清除数据并重装**。
 - **PC 端 ADB 一键升级**：Windows 运行 `tools/Upgrade-GooglebookViaAdb.cmd` / `.ps1`，Linux / macOS 运行 `tools/upgrade-googlebook-via-adb.sh`，详见 [OTA-HANDOFF](docs/OTA-HANDOFF.zh-CN.md)。
 
 ---
@@ -244,7 +245,8 @@ python3 scripts/build.py --private-root PREPARED_INPUTS --output FRESH_LINUX_OUT
 - [DEVELOPMENT](docs/DEVELOPMENT.zh-CN.md)
 - [PROVENANCE](docs/PROVENANCE.zh-CN.md)
 - [ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.zh-CN.md) — **高级设置**全部功能说明（Vulkan、性能模式、触控、调试、霍尔与红外解锁、系统更新、LiveCD 写入内置硬盘）
-- [OTA-HANDOFF](docs/OTA-HANDOFF.zh-CN.md) — 设备端 OTA 与 PC ADB 一键升级指南
+- [OTA-HANDOFF](docs/OTA-HANDOFF.zh-CN.md) — 设备端在线差分 OTA、发布流程与 PC ADB 一键升级指南
+- [ota-delta/](ota-delta/README.zh-CN.md) — HDiffPatch `ESP + super` 在线差分计算表与索引
 - [USB-NVME-DEPLOY](docs/USB-NVME-DEPLOY.zh-CN.md)
 - [TODO](docs/TODO.zh-CN.md)
 

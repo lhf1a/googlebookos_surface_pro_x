@@ -178,9 +178,10 @@ Boot from USB, complete Touch Calibration, connect AC power, and open **Advanced
 2. The GRUB menu boots the Android 17 desktop by default, with options for rescue mode or power off.
 3. First boot skips Android OOBE and launches the Touch Calibration Wizard; reaching the desktop may take up to 15 minutes, so keep the device powered.
 
-### 4. Upgrading Existing Installations (OTA & ADB)
+### 4. Upgrading Existing Installations (Online Delta OTA, Local Package & ADB)
 
-- **On-device OTA**: Open **Settings -> System update** (or **Advanced Settings -> System update**), pick a `.tar.gz` OTA archive or full `.img` / `.img.gz`, and choose **Keep user data** (preserves `/data`, calibration, settings, and `grub.cfg`) or **Clean install**.
+- **Online delta OTA (recommended)**: On `v1.0.0`–`v1.1.1`, install `SurfaceAdvancedControl-v2.9.apk` from Release [`ota-delta-store`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/ota-delta-store) over the existing app (same signature, no uninstall), then open **Settings -> System update** (or **Advanced Settings -> System update**) and tap **Check updates**; see [ota-delta/](ota-delta/README.md).
+- **Local on-device OTA**: Pick a `.tar.gz` OTA archive or full `.img` / `.img.gz` in System update, and choose **Keep user data** (preserves `/data`, calibration, settings, and `grub.cfg`) or **Clean install**.
 - **PC ADB One-Click Upgrade**: Run `tools/Upgrade-GooglebookViaAdb.cmd` / `tools/Upgrade-GooglebookViaAdb.ps1` (Windows) or `tools/upgrade-googlebook-via-adb.sh` (Linux/macOS). See [OTA-HANDOFF](docs/OTA-HANDOFF.md).
 
 ---
@@ -244,7 +245,8 @@ python3 scripts/build.py --private-root PREPARED_INPUTS --output FRESH_LINUX_OUT
 - [DEVELOPMENT](docs/DEVELOPMENT.md)
 - [PROVENANCE](docs/PROVENANCE.md)
 - [ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.md) — Full reference for all **Advanced Settings** modules (Vulkan, Performance Mode, Touch, Debugging, Lid & IR Face Unlock, System update, LiveCD Install)
-- [OTA-HANDOFF](docs/OTA-HANDOFF.md) — On-device OTA & PC ADB upgrade guide
+- [OTA-HANDOFF](docs/OTA-HANDOFF.md) — On-device online delta OTA, release workflow & PC ADB upgrade guide
+- [ota-delta/](ota-delta/README.md) — HDiffPatch `ESP + super` online delta catalog and index
 - [USB-NVME-DEPLOY](docs/USB-NVME-DEPLOY.md)
 - [TODO](docs/TODO.md)
 

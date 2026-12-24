@@ -16,3 +16,10 @@ Binary delta archives and the standalone updater APK (`SurfaceAdvancedControl-v2
 3. Tap **Check for updates**:
    - Legacy runtimes (`ota_bridge_version=1`) automatically receive a compatible `super-delta` / `ota-esp` bootstrap package.
    - Runtimes with built-in `hpatchz` (`ota_bridge_version=2`) automatically receive compact **HDiffPatch** deltas.
+
+## Release Workflow (`1.x.0` Full + `1.x.y` Delta)
+
+- **Major / base changes (`1.x.0`)**: Build and publish full images (cloud drives) and version Release → register version & edges in `scripts/build_ota_delta_catalog.py` → run `python3 scripts/build_ota_delta_catalog.py --threads 64` → upload delta assets & updated `SHA256SUMS` to `ota-delta-store` (ensure `isDraft=false`) → commit & push `ota-delta/`.
+- **Minor / patch releases (`1.x.y`, `super` unchanged)**: Skip 3.5 GiB disk images / 3.2 GiB `ota-full`; build updated `ota-esp` → add entry & edges in `VERSIONS_META` / `DELTA_EDGES` → run `--threads 64` to generate & verify compact deltas → upload only new delta packages & `SHA256SUMS` to `ota-delta-store` → commit & push `ota-delta/`.
+
+See [docs/OTA-HANDOFF.md](../docs/OTA-HANDOFF.md) for the full release workflow, verification checklist, and private key backup policy.
