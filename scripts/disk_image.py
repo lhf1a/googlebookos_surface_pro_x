@@ -26,6 +26,7 @@ from single_user_payload import cpio_module, HOOK, ANCHOR
 
 M = 1048576
 G = 1024 ** 3
+SUPER_SLICE_ALIGN = 4096
 
 
 def sha(path):
@@ -124,8 +125,9 @@ def compact_super_slices(slices_bytes, source, source_super_offset, source_super
     return total_super, plan, text
 
 
-def compact_super_slices_from_dir(slices_dir, slice_order=('system_a', 'vendor_a', 'product_a', 'system_ext_a', 'system_dlkm_a', 'vendor_dlkm_a')):
+def compact_super_slices_from_dir(slices_dir, slice_order=('system_a', 'vendor_a', 'product_a', 'system_ext_a', 'system_dlkm_a', 'vendor_dlkm_a'), slice_align=SUPER_SLICE_ALIGN):
     """Pack explicit _a EROFS partition image files tightly from offset 1 MiB inside super."""
+    require(slice_align > 0 and slice_align % 512 == 0, 'Slice alignment must be a positive multiple of 512')
     slices_dir = Path(slices_dir).resolve()
     require(slices_dir.is_dir(), 'Super slices directory not found: ' + str(slices_dir))
     cursor = M
@@ -138,10 +140,11 @@ def compact_super_slices_from_dir(slices_dir, slice_order=('system_a', 'vendor_a
         require(cand.is_file(), f'Missing super slice image for {name} in {slices_dir}')
         size = cand.stat().st_size
         require(size > 2048, 'Super slice image too small: ' + str(cand))
+        require(size % 512 == 0, 'Super slice size must be 512-byte aligned: ' + str(cand))
         with cand.open('rb') as f:
             f.seek(1024)
             require(f.read(4) == b'\xe2\xe1\xf5\xe0', 'Expected EROFS logical partition: ' + name)
-        new_off = align_up(cursor, M)
+        new_off = align_up(cursor, slice_align)
         plan.append((name, cand.resolve(), new_off, size))
         cursor = new_off + size
     require(plan, 'No active super slices found')
@@ -962,7 +965,7 @@ def build(args):
                 'template':str(template) if template else None,'template_layout_preserved':bool(template) and not minimal_partitions,
                 'minimal_partitions':minimal_partitions,
                 'kernel_mode':getattr(args,'kernel_mode','prebuilt'),
-                'final_initramfs_sha256':None,'super_sha256':super_sha256,'storage_payload':audit,
+                'final_initramfs_sha256':None,'super_sha256':super_sha256,'super_payload_bytes':super_payload_bytes,'storage_payload':audit,
                 'efi_files':files,'content_hash_validation':False,'build_only_requested':build_only,
                 'new_rollback_performed':False,'device_written':False,'hardware_boot_tested':False,
                 'private_identity_present':not getattr(args, 'anonymous', False),'anonymous_public_image':False,'userdata_migrated':False,
@@ -1080,7 +1083,7 @@ def build(args):
             'template':str(template) if template else None,'template_layout_preserved':bool(template) and not minimal_partitions,
             'minimal_partitions':minimal_partitions,
             'kernel_mode':getattr(args,'kernel_mode','prebuilt'),
-            'final_initramfs_sha256':hashlib.sha256(payload).hexdigest(),'super_sha256':super_sha256,'storage_payload':audit,
+            'final_initramfs_sha256':hashlib.sha256(payload).hexdigest(),'super_sha256':super_sha256,'super_payload_bytes':super_payload_bytes,'storage_payload':audit,
             'pristine_partition_sha256':partition_hashes,'fresh_filesystems':fresh,'efi_files':files,
             'all_efi_files_readback_verified':not build_only,'content_hash_validation':not build_only,'zeroed_identity_partitions':zeroed,'build_only_requested':build_only,'new_rollback_performed':False,'device_written':False,'hardware_boot_tested':False,
             'private_identity_present':not getattr(args, 'anonymous', False),'anonymous_public_image':False,'userdata_migrated':False,

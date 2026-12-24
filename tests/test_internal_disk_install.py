@@ -397,6 +397,59 @@ class InternalDiskInstallTests(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertIn('ERROR=not_usb_boot', p.stderr)
 
+    def test_preserves_larger_source_super_partition_size(self):
+        with tempfile.TemporaryDirectory(prefix='spx-super-preserve-') as td:
+            root = Path(td)
+            env, super_data = self._make_fake_env(root, boot_is_usb=True, internal_size_gib=4)
+            # Simulate v0.9.9-v1.1.0 layout: /etc/sq2-ssd-partitions lists compacted 4 MiB floor,
+            # while the actual USB super block device is 8 MiB (e.g. 4096 MiB on real images).
+            src_super = Path(env['SPX_INSTALL_SUPER_DEV'])
+            padded_super = super_data + b'\x00' * (4 * 1024 * 1024)
+            src_super.write_bytes(padded_super)
+
+            out = subprocess.check_output(['sh', str(INSTALLER_SCRIPT), 'probe'], env=env, text=True)
+            kv = parse_kv(out)
+            self.assertEqual(kv['eligible'], '1')
+            self.assertEqual(kv['required_super_bytes'], str(8 * 1024 * 1024))
+
+            target_disk = root / 'dev/nvme0n1'
+            with target_disk.open('wb') as f:
+                f.truncate(4 * 1024 * 1024 * 1024)
+            p_super = root / 'p1-super.img'
+            p_meta = root / 'p2-meta.img'
+            p_misc = root / 'p3-misc.img'
+            p_esp = root / 'p4-esp.img'
+            p_data = root / 'p5-data.img'
+            for p, sz in ((p_super, 8 * 1024 * 1024), (p_meta, 64 * 1024 * 1024),
+                          (p_misc, 4 * 1024 * 1024), (p_esp, 64 * 1024 * 1024),
+                          (p_data, 128 * 1024 * 1024)):
+                with p.open('wb') as f:
+                    f.truncate(sz)
+            wrapper = root / 'android-wrapper.sh'
+            wrapper.write_text('#!/bin/sh\ncmd="$1"; shift\ncase "$cmd" in mke2fs) exec /usr/sbin/mke2fs "$@";; e2fsck) exec /usr/sbin/e2fsck "$@";; *) exit 0;; esac\n')
+            wrapper.chmod(0o755)
+            env.update({
+                'SPX_INSTALL_ALLOW_FILE_TARGET': '1',
+                'SPX_INSTALL_SKIP_REREAD': '1',
+                'SPX_INSTALL_PART_SUPER': str(p_super),
+                'SPX_INSTALL_PART_META': str(p_meta),
+                'SPX_INSTALL_PART_MISC': str(p_misc),
+                'SPX_INSTALL_PART_ESP': str(p_esp),
+                'SPX_INSTALL_PART_DATA': str(p_data),
+                'SPX_INSTALL_ESP_DST_DIR': str(root / 'target-esp-dir'),
+                'SPX_INSTALL_ANDROID_WRAPPER': str(wrapper),
+            })
+            res = parse_kv(subprocess.check_output(
+                ['sh', str(INSTALLER_SCRIPT), 'install', str(target_disk)],
+                env=env, text=True,
+            ))
+            self.assertEqual(res['STATUS'], 'OK')
+            self.assertEqual(res['SUPER_BYTES'], str(8 * 1024 * 1024))
+            gpt_out = subprocess.check_output([str(self.host_tool), 'inspect-gpt', str(target_disk)], text=True)
+            super_row = [line.split('\t') for line in gpt_out.splitlines() if line.startswith('super\t')][0]
+            self.assertEqual(int(super_row[2]), 8 * 1024 * 1024)
+            self.assertEqual(p_super.read_bytes(), padded_super)
+
     def test_ota_boot_disk_ipc_commands(self):
         with tempfile.TemporaryDirectory(prefix='spx-disk-ipc-') as td:
             root = Path(td)

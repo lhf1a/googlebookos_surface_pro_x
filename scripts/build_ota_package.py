@@ -336,15 +336,17 @@ def _resolve_slice_file(slices_dir, slice_name):
 
 
 def _default_base_candidate_offsets(base_slices_dir, slice_order, chain_path=None):
-    """Build per-slice known source offset candidates (compacted 5-part + chain LP offsets)."""
+    """Build per-slice known source offset candidates (1 MiB + 4 KiB compacted 5-part + chain LP offsets)."""
     M = 1048576
     cands = {name: [] for name in slice_order}
-    cursor = M
-    for name in slice_order:
-        p = _resolve_slice_file(base_slices_dir, name)
-        off = ((cursor + M - 1) // M) * M
-        cands[name].append(off)
-        cursor = off + p.stat().st_size
+    for align in (M, 4096):
+        cursor = M
+        for name in slice_order:
+            p = _resolve_slice_file(base_slices_dir, name)
+            off = ((cursor + align - 1) // align) * align
+            if off not in cands[name]:
+                cands[name].append(off)
+            cursor = off + p.stat().st_size
     if chain_path is not None and Path(chain_path).is_file():
         chain = json.loads(Path(chain_path).read_text(encoding='utf-8'))
         base_parts = (chain.get('base') or {}).get('partitions') or {}
@@ -407,9 +409,12 @@ def build_ota_package(
                     raw_sha = str(mf_data.get('super_sha256') or '').strip().lower()
                     if len(raw_sha) == 64:
                         embedded_super_sha = raw_sha
-                    mica_info = mf_data.get('mica_ota_base') or {}
-                    if isinstance(mica_info, dict) and mica_info.get('compacted_super_bytes'):
-                        embedded_compacted_super_bytes = int(mica_info['compacted_super_bytes'])
+                    if mf_data.get('super_payload_bytes'):
+                        embedded_compacted_super_bytes = int(mf_data['super_payload_bytes'])
+                    else:
+                        mica_info = mf_data.get('mica_ota_base') or {}
+                        if isinstance(mica_info, dict) and mica_info.get('compacted_super_bytes'):
+                            embedded_compacted_super_bytes = int(mica_info['compacted_super_bytes'])
                     if embedded_super_sha:
                         break
                 except Exception:

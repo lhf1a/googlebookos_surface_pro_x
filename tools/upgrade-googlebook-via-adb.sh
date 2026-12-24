@@ -574,11 +574,20 @@ case "$CMD" in
             fi
             if [ -n "$_delta_tool" ]; then
                 _dev_super_sz="$(get_blk_bytes /dev/block/by-name/super)"
+                _slices_file="/etc/sq2-ssd-super-slices"
                 while IFS='	' read -r _sn _do _db _sb _ss _ds _da _sc; do
                     [ -n "$_sn" ] || continue
-                    _cand_ok=0
+                    _cand_list=""
+                    if [ -r "$_slices_file" ]; then
+                        _eo="$(awk -v n="$_sn" -v sz="$_sb" '$1 == n && $3 == sz { print $2; exit }' "$_slices_file" 2>/dev/null || true)"
+                        [ -n "$_eo" ] && _cand_list="$_eo"
+                    fi
                     for _co in $(printf '%s\n' "$_sc" | tr ',' ' '); do
                         case "$_co" in ''|*[!0-9]*) continue ;; esac
+                        case " $_cand_list " in *" $_co "*) ;; *) _cand_list="$_cand_list $_co" ;; esac
+                    done
+                    _cand_ok=0
+                    for _co in $_cand_list; do
                         _fits="$(awk -v o="$_co" -v l="$_sb" -v m="$_dev_super_sz" 'BEGIN { print (o + l <= m) ? 1 : 0 }')"
                         [ "$_fits" = "1" ] || continue
                         _gsha="$("$_delta_tool" slice-sha256 /dev/block/by-name/super "$_co" "$_sb" 2>/dev/null || true)"

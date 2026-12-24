@@ -9,6 +9,7 @@
 """
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -544,6 +545,13 @@ public class OtaJavaTest {
         check(en.otaTitle().toLowerCase(Locale.US).contains("system update"), "en title");
         check(zh.otaWipeDataTitle().contains("全新安装"), "zh wipe");
         check(en.otaWipeDataTitle().contains("Clean install"), "en wipe");
+        check(zh.otaSuperSummary(true, false, 3628072960L).contains("不匹配"), "zh delta mismatch");
+        check(en.otaSuperSummary(true, false, 3628072960L).toLowerCase(Locale.US).contains("mismatch"), "en delta mismatch");
+        check(en.otaSuperSummary(true, false, 3628072960L).contains("ota-full"), "en delta mismatch suggests ota-full");
+        check(zh.otaErrorMessage("insufficient_data_space").contains("空间不足"), "zh insufficient space");
+        check(en.otaErrorMessage("insufficient_data_space").toLowerCase(Locale.US).contains("insufficient"), "en insufficient space");
+        check(zh.otaErrorMessage("unsupported_super_delta_runtime").contains("ota-full"), "zh unsupported delta");
+        check(en.otaErrorMessage("unsupported_super_delta_runtime").contains("ota-full"), "en unsupported delta");
     }
 }
 ''')
@@ -828,6 +836,17 @@ esac
                 output_dir=td / 'ota', esp_tree=esp_tree, image=img,
                 mode='auto', super_unchanged_hint=True, version='v0.8.0',
             )
+            # Also build a synthetic SUPER_MODE=delta manifest tar.gz for C# ParseTarManifest coverage.
+            sd_tar = td / 'super-delta.tar.gz'
+            with tarfile.open(sd_tar, 'w:gz') as tf:
+                kv = (
+                    b'SCHEMA=1\nVERSION=v1.1.1\nSUPER_INCLUDED=1\nSUPER_MODE=delta\n'
+                    b'SUPER_DELTA_TSV=ota-super-delta.tsv\nSUPER_BYTES=3628072960\nESP_MODE=sync\n'
+                )
+                for name, body in (('ota-manifest.kv', kv), ('ota-files.tsv', b''), ('ota-super-delta.tsv', b'')):
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(body)
+                    tf.addfile(ti, io.BytesIO(body))
 
             ps1_copy = td / 'Upgrade-GooglebookViaAdb.ps1'
             ps1_copy.write_bytes(ps1.read_bytes())
@@ -853,6 +872,8 @@ esac
                 f'if ($g.Kind -ne "full-img-gz" -or $g.SuperOffset -ne {parts[0]["offset"]} -or $g.EspBytes -ne {parts[1]["bytes"]}) {{ throw "Bad GPT inspect" }}\n'
                 f'$t = [SpxAdbOtaNative]::InspectPackage("{to_win(delta_ota["archive"])}")\n'
                 'if ($t.Kind -ne "manifest" -or $t.Version -ne "v0.8.0" -or $t.SuperIncluded) { throw "Bad manifest inspect" }\n'
+                f'$sd = [SpxAdbOtaNative]::InspectPackage("{to_win(sd_tar)}")\n'
+                'if ($sd.Kind -ne "manifest" -or $sd.Version -ne "v1.1.1" -or -not $sd.SuperIncluded -or $sd.SuperMode -ne "delta" -or $sd.SuperDeltaTsv -ne "ota-super-delta.tsv" -or $sd.SuperBytes -ne 3628072960L) { throw "Bad super-delta inspect" }\n'
                 f'[SpxAdbOtaNative]::ExtractRegion("{to_win(img_gz)}", $true, {parts[1]["offset"]}, {parts[1]["bytes"]}, "{to_win(out_esp)}")\n'
                 'Write-Output "POWERSHELL_OTA_TEST_OK"\n',
                 encoding='utf-8',
@@ -959,6 +980,8 @@ esac
             self.assertIn('/data/user_de/0/org.surface.advancedcontrol/files/ota-state', helper_src)
             self.assertIn('/proc/[0-9]*/root/etc/spx-ota-info', helper_src)
             self.assertIn('EFI/SPX/LTE/*', helper_src)
+            self.assertIn('super_delta_source_mismatch', helper_src)
+            self.assertIn('/etc/sq2-ssd-super-slices', helper_src)
 
     def test_ota_preserves_device_lte_fsg_cache_on_esp(self):
         self.assertTrue(ota_pkg.is_preserved_esp_path('EFI/SPX/LTE/12345678-1234-1234-1234-123456789abc.bin'))

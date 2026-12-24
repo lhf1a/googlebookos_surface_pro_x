@@ -1935,7 +1935,7 @@ def build(args, compile_kernel):
                 'target_build_id': mica_ota_meta['target_build_id'],
                 'security_patch': mica_ota_meta['security_patch'],
                 'vendor_trimmed': mica_ota_meta['vendor_trimmed'],
-                'compacted_super_bytes': mica_ota_meta['compacted_super_bytes'],
+                'compacted_super_bytes': report.get('super_payload_bytes', mica_ota_meta['compacted_super_bytes']),
             }
             if mica_ota_meta is not None else None
         ),

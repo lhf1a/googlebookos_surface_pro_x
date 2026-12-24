@@ -50,6 +50,7 @@ final class OtaClient {
         String kernelRelease = "";
         String buildCommit = "";
         boolean superIncluded;
+        String superMode = "";
         String superSha256 = "";
         long superBytes;
         boolean superCompatible = true;
@@ -304,6 +305,7 @@ final class OtaClient {
         info.kernelRelease = map.getOrDefault("kernel_release", "");
         info.buildCommit = map.getOrDefault("build_commit", "");
         info.superIncluded = "1".equals(map.get("super_included"));
+        info.superMode = map.getOrDefault("super_mode", "");
         info.superSha256 = map.getOrDefault("super_sha256", "");
         info.superBytes = OtaPolicy.parseLongOrZero(map.get("super_bytes"));
         info.superCompatible = !"0".equals(map.get("super_compatible"));

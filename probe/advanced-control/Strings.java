@@ -1078,13 +1078,13 @@ public final class Strings {
     }
 
     public String otaSuperSummary(boolean superIncluded, boolean compatible, long superBytes) {
+        if (!compatible) {
+            return t("super 基线不匹配，请使用全量 OTA 包 (ota-full)",
+                    "super baseline mismatch; use a full OTA package (ota-full)");
+        }
         if (superIncluded) {
             return t("包含 super 分区（" + fmtBytes(superBytes) + "）",
                     "Includes super (" + fmtBytes(superBytes) + ")");
-        }
-        if (!compatible) {
-            return t("super 基线不匹配，请使用完整镜像包",
-                    "super baseline mismatch; use a full image");
         }
         return t("仅更新引导与系统载荷", "Updates boot & system payload only");
     }
@@ -1248,6 +1248,13 @@ public final class Strings {
         }
         if ("super_baseline_mismatch".equals(code)) {
             return t("super 基线不匹配", "super baseline mismatch");
+        }
+        if ("insufficient_data_space".equals(code)) {
+            return t("数据分区 (/data) 可用空间不足", "Insufficient free space on /data");
+        }
+        if ("unsupported_super_delta_runtime".equals(code)) {
+            return t("当前系统不支持 super-delta 增量更新，请使用全量 OTA 包 (ota-full)",
+                    "Current system does not support super-delta updates; use a full OTA package (ota-full)");
         }
         if ("online_apply_failed".equals(code)) {
             return t("写入 ESP 失败", "Failed to apply ESP payload");

@@ -219,5 +219,26 @@ class Defaults(unittest.TestCase):
                 self.assertIn('=poipu\n', txt, rel)
                 self.assertIn('Microsoft/poipu/poipu:', txt, rel)
 
+    def test_apply_device_info_detects_sq1_and_sq2_soc_model(self):
+        source = (ROOT / 'probe/test2/apply-device-info').read_text()
+        shell = source.replace('mount --bind "$target" "$source"', 'cp "$target" "$source"')
+        for dt_bytes, expected in (
+            (b'Microsoft Surface Pro X (SQ1)\x00', 'Microsoft SQ1'),
+            (b'Microsoft Surface Pro X (SQ2)\x00', 'Microsoft SQ2'),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / 'vendor').mkdir()
+                (root / 'product/etc').mkdir(parents=True)
+                (root / 'vendor/build.prop').write_text('ro.soc.model=old\n')
+                (root / 'product/etc/build.prop').write_text('ro.product.product.model=old\n')
+                dt_file = root / 'dt-model'
+                dt_file.write_bytes(dt_bytes)
+                env = dict(os.environ, SPX_DT_MODEL_FILE=str(dt_file), SPX_OTA_INFO_FILE=str(root / 'missing'))
+                r = subprocess.run(['sh', '-c', shell, 'soc-detect', str(root)], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(f'ro.soc.model={expected}\n', (root / 'vendor/build.prop').read_text())
+                self.assertIn(f'/ {expected}', r.stdout)
+
 if __name__ == '__main__':
     unittest.main()

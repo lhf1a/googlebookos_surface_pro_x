@@ -679,13 +679,14 @@ def prepare_mica_ota_base(
         cur_dir / 'system.img', cur_dir / 'vendor.img', output_dir / 'android_inputs'
     )
 
-    # Compute compacted 1 MiB-aligned target super size (matching disk_image.compact_super_slices).
+    # Compute compacted 4 KiB-aligned slice offsets inside 1 MiB-aligned target super (matching disk_image.compact_super_slices_from_dir).
+    slice_align = 4096
     cursor = M
     target_slices_info = {}
     for name in partitions:
         p = target_out / f'{name}_a.img'
         sz = p.stat().st_size
-        off = ((cursor + M - 1) // M) * M
+        off = ((cursor + slice_align - 1) // slice_align) * slice_align
         target_slices_info[f'{name}_a'] = {
             'path': str(p),
             'offset': off,
@@ -707,6 +708,7 @@ def prepare_mica_ota_base(
         'vendor_trimmed': bool(trim_vendor),
         'vendor_trim': vendor_trim_report,
         'compacted_super_bytes': compacted_super_bytes,
+        'fits_internal_install_3460mib': compacted_super_bytes <= 3628072960,
         'fits_legacy_5part_3481mib': compacted_super_bytes <= 3650093056,
         'base_slices_dir': str(base_out),
         'stock_slices_dir': str(stock_out),

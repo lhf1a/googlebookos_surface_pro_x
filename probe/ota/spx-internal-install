@@ -199,6 +199,7 @@ BOOT_TRANSPORT="unknown"
 LAYOUT_COMPATIBLE=0
 LAYOUT_REASON=""
 REQ_SUPER_BYTES=0
+COPY_SUPER_BYTES=0
 REQ_META_BYTES=0
 REQ_MISC_BYTES=0
 REQ_ESP_BYTES=0
@@ -308,11 +309,22 @@ analyze_source() {
     _as_etc_misc_bytes="$(awk -v s="$_as_misc_sec" 'BEGIN { printf "%.0f\n", s * 512 }')"
     _as_etc_esp_bytes="$(awk -v s="$_as_esp_sec" 'BEGIN { printf "%.0f\n", s * 512 }')"
 
-    REQ_SUPER_BYTES="$(align_up_1m "$(max_u64 "$_as_etc_super_bytes" "$_as_slices_end")")"
-    if ! ge_u64 "$SRC_SUPER_BYTES" "$REQ_SUPER_BYTES"; then
+    COPY_SUPER_BYTES="$(align_up_1m "$(max_u64 "$_as_etc_super_bytes" "$_as_slices_end")")"
+    if ! ge_u64 "$SRC_SUPER_BYTES" "$COPY_SUPER_BYTES"; then
         LAYOUT_COMPATIBLE=0
         LAYOUT_REASON="source_super_truncated"
         return 0
+    fi
+    # Preserve the source disk's full super partition size (rounded down to 1 MiB)
+    # so fresh internal-disk installs keep OTA headroom instead of shrinking super
+    # to the compacted payload floor recorded in /etc/sq2-ssd-partitions.
+    _as_src_super_aligned="$(awk -v s="$SRC_SUPER_BYTES" 'BEGIN { printf "%.0f\n", int(s / 1048576) * 1048576 }')"
+    REQ_SUPER_BYTES="$(max_u64 "$COPY_SUPER_BYTES" "$_as_src_super_aligned")"
+    # On real >= 1 GiB system images (skipping small synthetic test fixtures), also
+    # ensure at least 4 GiB headroom when migrating from legacy 3481/3460 MiB USB layouts.
+    if ge_u64 "$COPY_SUPER_BYTES" 1073741824; then
+        _as_min_super="${SPX_INSTALL_MIN_SUPER_BYTES:-4294967296}"
+        REQ_SUPER_BYTES="$(align_up_1m "$(max_u64 "$REQ_SUPER_BYTES" "$_as_min_super")")"
     fi
 
     REQ_META_BYTES="$(align_up_1m "$(max_u64 67108864 "$_as_etc_meta_bytes")")"
@@ -731,8 +743,20 @@ cmd_install() {
 
     # Step 3: Stream-copy & readback-verify super partition
     write_progress "$PROGRESS_FILE" "copying_super" "15" ""
-    log "Copying and verifying super ($REQ_SUPER_BYTES bytes) from $SUPER_DEV -> $_ci_p_super..."
-    _ci_copy_out="$("$OTA_TOOL" copy-verify "$SUPER_DEV" "$_ci_p_super" "$REQ_SUPER_BYTES" "$PROGRESS_FILE" 2>>"$LOG_FILE")" || fail_install "super_copy_verify_failed"
+    if ge_u64 "$SRC_SUPER_BYTES" "$REQ_SUPER_BYTES"; then
+        log "Copying and verifying super ($REQ_SUPER_BYTES bytes) from $SUPER_DEV -> $_ci_p_super..."
+        _ci_copy_out="$("$OTA_TOOL" copy-verify "$SUPER_DEV" "$_ci_p_super" "$REQ_SUPER_BYTES" "$PROGRESS_FILE" 2>>"$LOG_FILE")" || fail_install "super_copy_verify_failed"
+    else
+        log "Copying and verifying super payload ($COPY_SUPER_BYTES/$REQ_SUPER_BYTES bytes) from $SUPER_DEV -> $_ci_p_super..."
+        _ci_copy_out="$("$OTA_TOOL" copy-verify "$SUPER_DEV" "$_ci_p_super" "$COPY_SUPER_BYTES" "$PROGRESS_FILE" 2>>"$LOG_FILE")" || fail_install "super_copy_verify_failed"
+        _ci_seek_mb="$(awk -v b="$COPY_SUPER_BYTES" 'BEGIN { printf "%.0f\n", int(b / 1048576) }')"
+        _ci_pad_mb="$(awk -v r="$REQ_SUPER_BYTES" -v c="$COPY_SUPER_BYTES" 'BEGIN { printf "%.0f\n", int((r - c) / 1048576) }')"
+        if [ "$_ci_pad_mb" -gt 0 ] 2>/dev/null; then
+            log "Zero-padding super headroom (${_ci_pad_mb} MiB starting at ${_ci_seek_mb} MiB)..."
+            dd if=/dev/zero of="$_ci_p_super" bs=1048576 seek="$_ci_seek_mb" count="$_ci_pad_mb" conv=notrunc 2>>"$LOG_FILE" || fail_install "super_pad_failed"
+            sync 2>/dev/null || true
+        fi
+    fi
     _ci_super_sha="$(printf '%s\n' "$_ci_copy_out" | sed -n 's/^SUPER_SHA256=//p' | head -n 1)"
     [ "${#_ci_super_sha}" = 64 ] || fail_install "super_sha_missing"
     log "Super partition copied and verified: $_ci_super_sha"

@@ -71,6 +71,19 @@ if [ -n "$ota_suffix" ]; then
     fi
 fi
 
+dt_model_file=${SPX_DT_MODEL_FILE:-/proc/device-tree/model}
+if [ ! -r "$dt_model_file" ] && [ -z "${SPX_DT_MODEL_FILE:-}" ] && [ -r /sys/firmware/devicetree/base/model ]; then
+    dt_model_file=/sys/firmware/devicetree/base/model
+fi
+dt_model=""
+if [ -r "$dt_model_file" ]; then
+    dt_model=$(tr -d '\000\r\n' < "$dt_model_file" 2>/dev/null || true)
+fi
+case "$dt_model" in
+    *SQ1*) soc_model="Microsoft SQ1" ;;
+    *) soc_model="Microsoft SQ2" ;;
+esac
+
 mkdir -p "$root/debug_ramdisk/device-info"
 for rel in system/build.prop system/etc/build.prop vendor/build.prop vendor/etc/build.prop product/etc/build.prop odm/etc/build.prop vendor/odm/etc/build.prop system_ext/etc/build.prop system_dlkm/etc/build.prop vendor_dlkm/etc/build.prop; do
     source="$root/$rel"
@@ -96,7 +109,7 @@ for rel in system/build.prop system/etc/build.prop vendor/build.prop vendor/etc/
         {print}
     ' "$source" > "$target"
     if [ "$rel" = vendor/build.prop ]; then
-        printf '\n# Physical SQ2 SoC, used by Diagnostics HardwareInfoProvider.\nro.soc.model=Microsoft SQ2\n' >> "$target"
+        printf '\n# Physical Surface Pro X SoC, used by Diagnostics HardwareInfoProvider.\nro.soc.model=%s\n' "$soc_model" >> "$target"
         printf '\n# Default UI density; per-user display settings can override it.\nro.sf.lcd_density=%s\n' "$density" >> "$target"
     fi
     if [ "$rel" = product/etc/build.prop ]; then
@@ -107,7 +120,7 @@ for rel in system/build.prop system/etc/build.prop vendor/build.prop vendor/etc/
     chmod 644 "$target"
     mount --bind "$target" "$source"
 done
-grep -qx 'ro.soc.model=Microsoft SQ2' "$root/vendor/build.prop"
+grep -qx "ro.soc.model=$soc_model" "$root/vendor/build.prop"
 grep -qx "ro.sf.lcd_density=$density" "$root/vendor/build.prop"
 grep -qx 'ro.product.product.model=Surface Pro X' "$root/product/etc/build.prop"
 grep -qx 'ro.product.build.16k_page.enabled=false' "$root/product/etc/build.prop"
@@ -117,4 +130,4 @@ fi
 if [ -n "$build_display_id" ] && [ -f "$root/system/build.prop" ] && grep -q '^ro\.build\.display\.id=' "$root/system/build.prop"; then
     grep -qx "ro.build.display.id=$build_display_id" "$root/system/build.prop"
 fi
-echo 'SQ2_DEVICE_INFO: Microsoft Surface Pro X (poipu) / Microsoft SQ2'
+echo "SQ2_DEVICE_INFO: Microsoft Surface Pro X (poipu) / $soc_model"

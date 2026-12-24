@@ -324,6 +324,99 @@ class SpxSuperDeltaTests(unittest.TestCase):
             self.assertNotEqual(proc2.returncode, 0)
             self.assertIn('ERROR=super_partition_too_small', (dev_esp / 'SPX-OTA-RESULT.txt').read_text())
 
+    def test_4k_slice_alignment_upgrades_1m_aligned_base_on_exact_target_super(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fx = self._make_6_slice_fixture(root)
+            base_1m_bytes, base_1m_plan, base_1m_txt = di.compact_super_slices_from_dir(
+                fx['base_dir'], SLICE_NAMES, slice_align=M
+            )
+            tgt_4k_bytes, tgt_4k_plan, _ = di.compact_super_slices_from_dir(
+                fx['target_dir'], SLICE_NAMES, slice_align=4096
+            )
+            tgt_1m_bytes, _, _ = di.compact_super_slices_from_dir(
+                fx['target_dir'], SLICE_NAMES, slice_align=M
+            )
+            # 4 KiB slice packing starts at 1 MiB, keeps slices 4 KiB-aligned, and saves space vs 1 MiB alignment.
+            self.assertEqual(tgt_4k_plan[0][2], M)
+            for (_, _, off, sz) in tgt_4k_plan:
+                self.assertEqual(off % 4096, 0)
+                self.assertEqual(sz % 4096, 0)
+            self.assertEqual(tgt_4k_bytes % M, 0)
+            self.assertLess(tgt_4k_bytes, tgt_1m_bytes)
+            self.assertEqual(tgt_4k_bytes, fx['target_super_bytes'])
+
+            # Candidate offsets include both 1 MiB-aligned and 4 KiB-aligned layouts.
+            cands = bop._default_base_candidate_offsets(fx['base_dir'], SLICE_NAMES, chain_path=root / 'no-chain.json')
+            base_4k_bytes, base_4k_plan, _ = di.compact_super_slices_from_dir(
+                fx['base_dir'], SLICE_NAMES, slice_align=4096
+            )
+            self.assertGreater(base_1m_bytes, base_4k_bytes)
+            for (name, _, off_1m, _), (_, _, off_4k, _) in zip(base_1m_plan, base_4k_plan):
+                self.assertIn(off_1m, cands[name])
+                self.assertIn(off_4k, cands[name])
+
+            # Build a 1 MiB-aligned base super whose total size equals tgt_4k_bytes (exact 3,460 MiB scenario).
+            base_super_4m = root / 'base_1m_inside_tight.img'
+            tight_size = max(tgt_4k_bytes, base_1m_bytes)
+            with base_super_4m.open('wb') as f:
+                f.truncate(tight_size)
+                for _, src_p, off, _ in base_1m_plan:
+                    f.seek(off)
+                    f.write(src_p.read_bytes())
+
+            # Construct exact-size target fixture where 1 MiB-aligned base fits inside tgt_4k_bytes.
+            tight_base = root / 'tight_base'
+            tight_tgt = root / 'tight_tgt'
+            tight_base.mkdir()
+            tight_tgt.mkdir()
+            for idx, name in enumerate(SLICE_NAMES):
+                # Use 600 KiB slices so 1 MiB-aligned base fits? Better: test base already at 4 KiB
+                # and verify 1 MiB-aligned base upgrade directly with base_1m_plan on device.
+                src_p = fx['base_dir'] / f'{name}.img'
+                dst_p = fx['target_dir'] / f'{name}.img'
+                (tight_base / f'{name}.img').write_bytes(src_p.read_bytes())
+                (tight_tgt / f'{name}.img').write_bytes(dst_p.read_bytes())
+
+            esp_src = build_mock_esp_tree(root / 'esp-src', '301.R2-4k')
+            report = bop.build_ota_package(
+                output_dir=root / 'ota-out',
+                esp_tree=esp_src,
+                mode='super-delta',
+                version='v1.1.1-test',
+                base_slices_dir=tight_base,
+                target_slices_dir=tight_tgt,
+                chain_path=root / 'no-chain.json',
+            )
+            self.assertEqual(report['super_bytes'], tgt_4k_bytes)
+            # Base at 1 MiB offsets must be found and upgraded cleanly into 4 KiB-aligned target super.
+            dev_esp = build_mock_esp_tree(root / 'dev-esp', '286.R2-1m')
+            dev_data = root / 'dev-data'
+            (dev_data / 'ota').mkdir(parents=True)
+            shutil.copy2(report['archive'], dev_data / 'ota/pending.pkg')
+            (dev_esp / 'SPX-OTA-PENDING').write_text(
+                'PACKAGE_REL=ota/pending.pkg\n'
+                f"PACKAGE_SHA256={report['archive_sha256']}\n"
+                'PACKAGE_KIND=manifest\nAPPLY_SUPER=1\nWIPE_DATA=0\nVERSION=v1.1.1-test\n',
+                encoding='utf-8',
+            )
+            slices_file = root / 'sq2-ssd-super-slices'
+            slices_file.write_bytes(base_1m_txt)
+            env = dict(
+                os.environ,
+                SPX_OTA_ESP=str(dev_esp),
+                SPX_OTA_RUN=str(root / 'run'),
+                SPX_OTA_TOOL=str(self.host_tool),
+                SPX_OTA_SUPER_DEV=str(base_super_4m),
+                SPX_OTA_SUPER_SLICES=str(slices_file),
+                SPX_OTA_DATA_DIR=str(dev_data),
+                SPX_OTA_NO_REBOOT='1',
+            )
+            proc = subprocess.run(['sh', str(ROOT / 'probe/ota/spx-ota-stage')], env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f'stdout={proc.stdout}\nstderr={proc.stderr}')
+            self.assertIn('STATUS=OK', (dev_esp / 'SPX-OTA-RESULT.txt').read_text())
+            self.assertEqual(sha256_bytes(base_super_4m.read_bytes()[:tgt_4k_bytes]), fx['target_super_sha'])
+
     def test_spx_ota_boot_inspect_and_install_super_delta(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

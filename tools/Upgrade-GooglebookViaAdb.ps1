@@ -50,6 +50,8 @@ public sealed class SpxAdbPackageInfo
     public string Sha256 = "";
     public long PackageBytes = 0;
     public bool SuperIncluded = false;
+    public string SuperMode = "";
+    public string SuperDeltaTsv = "";
     public long SuperOffset = 0;
     public long SuperBytes = 0;
     public long EspOffset = 0;
@@ -249,6 +251,8 @@ public static class SpxAdbOtaNative
                     if (k == "SCHEMA" && v != "1") throw new InvalidDataException("Unsupported OTA manifest schema: " + v);
                     else if (k == "VERSION") info.Version = v;
                     else if (k == "SUPER_INCLUDED") info.SuperIncluded = (v == "1");
+                    else if (k == "SUPER_MODE") { info.SuperMode = v; if (v == "delta") info.SuperIncluded = true; }
+                    else if (k == "SUPER_DELTA_TSV") info.SuperDeltaTsv = v;
                     else if (k == "SUPER_BYTES") long.TryParse(v, out info.SuperBytes);
                     else if (k == "REQUIRED_SUPER_SHA256") info.RequiredSuperSha256 = v;
                     else if (k == "ESP_MODE") info.EspMode = v;
@@ -483,7 +487,7 @@ if ($VersionOverride) {
 }
 Write-Log "Package kind: $($pkg.Kind) | Size: $($pkg.PackageBytes) B | SHA-256: $($pkg.Sha256)"
 if ($pkg.Kind -eq 'manifest') {
-    Write-Log "Manifest: version=$($pkg.Version) super_included=$($pkg.SuperIncluded) esp_mode=$($pkg.EspMode)"
+    Write-Log "Manifest: version=$($pkg.Version) super_included=$($pkg.SuperIncluded) super_mode=$($pkg.SuperMode) esp_mode=$($pkg.EspMode)"
 } else {
     Write-Log "GPT: super=$($pkg.SuperBytes)B @$($pkg.SuperOffset) | SQ2PROBE=$($pkg.EspBytes)B @$($pkg.EspOffset)"
 }
@@ -785,10 +789,62 @@ case "$CMD" in
             fi
         done < "$_stage/meta/ota-files.tsv"
 
+        _initrd_blob=""
         if [ "$_apply_super" = "1" ] || [ "$_wipe_data" = "1" ]; then
             _initrd_blob="$(awk -F '\t' '$1=="PUT" && $2=="EFI/SQ2Nat/initramfs.cpio.gz"{print $3; exit}' "$_stage/meta/ota-files.tsv")"
             if [ -n "$_initrd_blob" ]; then
                 verify_initramfs_has_ota "$_stage/esp/$_initrd_blob" || { rm -rf "$_stage"; exit 1; }
+            fi
+        fi
+
+        _m_super_mode="$(awk -F= '$1=="SUPER_MODE"{print $2; exit}' "$_stage/meta/ota-manifest.kv" | tr -d '\r')"
+        _m_delta_tsv="$(awk -F= '$1=="SUPER_DELTA_TSV"{print $2; exit}' "$_stage/meta/ota-manifest.kv" | tr -d '\r')"
+        if [ "$_m_super_mode" = "delta" ]; then
+            [ -n "$_initrd_blob" ] || _initrd_blob="$(awk -F '\t' '$1=="PUT" && $2=="EFI/SQ2Nat/initramfs.cpio.gz"{print $3; exit}' "$_stage/meta/ota-files.tsv")"
+            [ -n "$_initrd_blob" ] || { rm -rf "$_stage"; echo "ERR:delta_missing_initramfs" >&2; exit 1; }
+            if ! gzip -dc "$_stage/esp/$_initrd_blob" 2>/dev/null | tr '\0' '\n' | grep -Fq 'SPXDLT01'; then
+                rm -rf "$_stage"
+                echo "ERR:new_initramfs_missing_super_delta" >&2
+                exit 1
+            fi
+            tar -xzf /data/ota/pending.pkg -C "$_stage/meta" "$_m_delta_tsv" || { rm -rf "$_stage"; echo "ERR:delta_tsv_extract_failed" >&2; exit 1; }
+            _delta_tool=""
+            mkdir -p "$_stage/tool"
+            if ( cd "$_stage/tool" && gzip -dc "$_stage/esp/$_initrd_blob" 2>/dev/null | cpio -id bin/spx-ota-tool 2>/dev/null ) && [ -x "$_stage/tool/bin/spx-ota-tool" ]; then
+                _delta_tool="$_stage/tool/bin/spx-ota-tool"
+            elif [ -x /bin/spx-ota-tool ] && /bin/spx-ota-tool capabilities 2>/dev/null | grep -qx 'slice-sha256'; then
+                _delta_tool="/bin/spx-ota-tool"
+            fi
+            if [ -n "$_delta_tool" ]; then
+                _dev_super_sz="$(get_blk_bytes /dev/block/by-name/super)"
+                _slices_file="/etc/sq2-ssd-super-slices"
+                while IFS='	' read -r _sn _do _db _sb _ss _ds _da _sc; do
+                    [ -n "$_sn" ] || continue
+                    _cand_list=""
+                    if [ -r "$_slices_file" ]; then
+                        _eo="$(awk -v n="$_sn" -v sz="$_sb" '$1 == n && $3 == sz { print $2; exit }' "$_slices_file" 2>/dev/null || true)"
+                        [ -n "$_eo" ] && _cand_list="$_eo"
+                    fi
+                    for _co in $(printf '%s\n' "$_sc" | tr ',' ' '); do
+                        case "$_co" in ''|*[!0-9]*) continue ;; esac
+                        case " $_cand_list " in *" $_co "*) ;; *) _cand_list="$_cand_list $_co" ;; esac
+                    done
+                    _cand_ok=0
+                    for _co in $_cand_list; do
+                        _fits="$(awk -v o="$_co" -v l="$_sb" -v m="$_dev_super_sz" 'BEGIN { print (o + l <= m) ? 1 : 0 }')"
+                        [ "$_fits" = "1" ] || continue
+                        _gsha="$("$_delta_tool" slice-sha256 /dev/block/by-name/super "$_co" "$_sb" 2>/dev/null || true)"
+                        if [ "$_gsha" = "$_ss" ]; then
+                            _cand_ok=1
+                            break
+                        fi
+                    done
+                    if [ "$_cand_ok" != "1" ]; then
+                        rm -rf "$_stage"
+                        echo "ERR:super_delta_source_mismatch:$_sn" >&2
+                        exit 1
+                    fi
+                done < "$_stage/meta/$_m_delta_tsv"
             fi
         fi
 
@@ -979,7 +1035,11 @@ try {
         }
     }
 
-    $needBytes = $pkg.PackageBytes + $pkg.EspBytes + (256L * 1024L * 1024L)
+    if ($pkg.SuperMode -eq 'delta') {
+        $needBytes = ($pkg.PackageBytes * 2L) + $pkg.SuperBytes + (256L * 1024L * 1024L)
+    } else {
+        $needBytes = $pkg.PackageBytes + $pkg.EspBytes + (256L * 1024L * 1024L)
+    }
     if ($devDataFree -lt $needBytes) {
         throw "Insufficient free space on /data (need $needBytes B, available $devDataFree B)."
     }

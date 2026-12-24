@@ -187,7 +187,7 @@ public final class SystemUpdateActivity extends Activity {
         if (busy || inspectedPackage == null || !otaState.bridgeReady) {
             return;
         }
-        if (!inspectedPackage.superIncluded && !inspectedPackage.superCompatible) {
+        if (!inspectedPackage.superCompatible) {
             bannerText = str.otaErrorMessage("super_baseline_mismatch");
             bannerIsError = true;
             renderPage();
@@ -786,7 +786,7 @@ public final class SystemUpdateActivity extends Activity {
 
         TextView superNote = new TextView(this);
         superNote.setText(str.otaSuperSummary(pkg.superIncluded, pkg.superCompatible, pkg.superBytes));
-        boolean badCompat = !pkg.superIncluded && !pkg.superCompatible;
+        boolean badCompat = !pkg.superCompatible;
         superNote.setTextColor(badCompat ? theme.warnFg : theme.textSecondary);
         superNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         superNote.setLineSpacing(theme.dp(2), 1.0f);
@@ -909,7 +909,7 @@ public final class SystemUpdateActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         boolean willBeOffline = pkg.superIncluded || wipeDataSelected || !"manifest".equals(pkg.packageKind);
-        boolean canInstall = !busy && otaState.bridgeReady && (pkg.superIncluded || pkg.superCompatible);
+        boolean canInstall = !busy && otaState.bridgeReady && pkg.superCompatible;
         int bg = wipeDataSelected ? theme.dangerBadgeFg : theme.primary;
         int fg = wipeDataSelected ? (theme.dark ? 0xFF3E0A06 : 0xFFFFFFFF) : theme.onPrimary;
 
