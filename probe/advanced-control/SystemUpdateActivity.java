@@ -23,10 +23,12 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Modern Material 3 / Material You System Update page replacing stock Settings -> System update.
  * Supports:
+ *   - Online delta OTA from GitHub (HDiffPatch Scheme B on bridge v2+, legacy bootstrap on bridge v1)
  *   - Delta / manifest OTA archives (.tar.gz) when super is unchanged (or full manifest with super)
  *   - Full GPT disk images (.img / .img.gz)
  *   - Explicit data retention choice for ALL update modes: Keep user data vs Clean install (wipe)
@@ -44,6 +46,11 @@ public final class SystemUpdateActivity extends Activity {
 
     private OtaClient.OtaState otaState = new OtaClient.OtaState();
     private OtaClient.PackageInfo inspectedPackage = null;
+    private OnlineOtaCatalog.Resolution onlineResolution = null;
+    private boolean preferMirror = false;
+    private boolean checkingOnline = false;
+    private boolean downloadingOnline = false;
+    private AtomicBoolean downloadCancelled = null;
 
     private boolean wipeDataSelected = false;
     private boolean busy = false;
@@ -440,6 +447,10 @@ public final class SystemUpdateActivity extends Activity {
 
             container.addView(buildInstallActionRow(inspectedPackage), marginBottom(20));
         } else {
+            // Online Delta OTA Card
+            container.addView(buildSectionHeader(str.otaOnlineSection()));
+            container.addView(buildOnlineUpdateCard(), marginBottom(16));
+
             // Select Local Package Card
             container.addView(buildSectionHeader(str.otaSelectSection()));
             container.addView(buildSelectPackageCard(), marginBottom(20));
@@ -693,6 +704,276 @@ public final class SystemUpdateActivity extends Activity {
         return card;
     }
 
+    private void checkOnlineUpdates() {
+        if (busy || checkingOnline) {
+            return;
+        }
+        checkingOnline = true;
+        bannerText = "";
+        bannerIsError = false;
+        onlineResolution = null;
+        renderPage();
+        final boolean useMirror = preferMirror;
+        final OtaClient.OtaState snap = otaState;
+        new Thread(() -> {
+            try {
+                OnlineOtaCatalog.Catalog cat = OnlineOtaClient.fetchCatalog(useMirror);
+                OnlineOtaCatalog.Resolution res = OnlineOtaCatalog.resolveBestUpdate(
+                        cat,
+                        snap.currentVersion,
+                        snap.currentSuperSha256,
+                        snap.bridgeVersion,
+                        snap.hasCapability("hpatchz"));
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    checkingOnline = false;
+                    onlineResolution = res;
+                    renderPage();
+                });
+            } catch (Exception e) {
+                String code = e.getMessage() != null ? e.getMessage().trim() : "catalog_fetch_failed";
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    checkingOnline = false;
+                    bannerText = str.otaErrorMessage(code);
+                    bannerIsError = true;
+                    renderPage();
+                });
+            }
+        }, "spx-ota-online-check").start();
+    }
+
+    private void startOnlineDownload(OnlineOtaCatalog.DeltaPackage pkg) {
+        if (busy || pkg == null || !otaState.bridgeReady) {
+            return;
+        }
+        busy = true;
+        downloadingOnline = true;
+        downloadCancelled = new AtomicBoolean(false);
+        bannerText = "";
+        bannerIsError = false;
+        progressStage = "downloading";
+        progressPercent = 0;
+        progressDetail = pkg.archiveName;
+        renderPage();
+        final boolean useMirror = preferMirror;
+        final AtomicBoolean cancelFlag = downloadCancelled;
+        new Thread(() -> {
+            try {
+                OnlineOtaClient.downloadAndVerify(
+                        client.getBridgeDir(), pkg, useMirror, cancelFlag, this::postProgress);
+                OtaClient.PackageInfo info = client.inspectAlreadyStaged(pkg.archiveName, this::postProgress);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    downloadingOnline = false;
+                    downloadCancelled = null;
+                    progressStage = "";
+                    inspectedPackage = info;
+                    wipeDataSelected = false;
+                    renderPage();
+                });
+            } catch (Exception e) {
+                String code = e.getMessage() != null ? e.getMessage().trim() : "download_failed";
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    downloadingOnline = false;
+                    downloadCancelled = null;
+                    progressStage = "";
+                    bannerText = str.otaErrorMessage(code);
+                    bannerIsError = !"download_cancelled".equals(code);
+                    renderPage();
+                });
+            }
+        }, "spx-ota-online-dl").start();
+    }
+
+    private View buildOnlineUpdateCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(theme.dp(20), theme.dp(20), theme.dp(20), theme.dp(20));
+        card.setBackground(theme.roundedRect(theme.card, 24f));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(theme.roundedRect(theme.primaryContainer, 20f));
+        View icon = theme.iconView(this, SettingsTheme.ICON_UPDATE, theme.onPrimaryContainer, 22);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(theme.dp(22), theme.dp(22));
+        ilp.gravity = Gravity.CENTER;
+        badge.addView(icon, ilp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(theme.dp(42), theme.dp(42));
+        blp.rightMargin = theme.dp(14);
+        header.addView(badge, blp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(str.otaOnlineTitle());
+        t.setTextColor(theme.textPrimary);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        textCol.addView(t);
+
+        TextView d = new TextView(this);
+        d.setText(str.otaOnlineHint());
+        d.setTextColor(theme.textSecondary);
+        d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        d.setLineSpacing(theme.dp(2), 1.0f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = theme.dp(4);
+        textCol.addView(d, dlp);
+        header.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(header);
+
+        if (onlineResolution != null) {
+            LinearLayout resBox = new LinearLayout(this);
+            resBox.setOrientation(LinearLayout.VERTICAL);
+            resBox.setPadding(theme.dp(14), theme.dp(12), theme.dp(14), theme.dp(12));
+            boolean isUpToDate = OnlineOtaCatalog.Resolution.STATUS_UP_TO_DATE.equals(onlineResolution.status);
+            resBox.setBackground(theme.roundedRect(isUpToDate ? theme.okBg : theme.cardAlt, 16f));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.topMargin = theme.dp(14);
+
+            if (isUpToDate) {
+                TextView tv = new TextView(this);
+                tv.setText(str.otaOnlineUpToDate(onlineResolution.targetVersion));
+                tv.setTextColor(theme.okFg);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                resBox.addView(tv);
+            } else if (OnlineOtaCatalog.Resolution.STATUS_UPDATE_AVAILABLE.equals(onlineResolution.status)
+                    && onlineResolution.pkg != null) {
+                OnlineOtaCatalog.DeltaPackage pkg = onlineResolution.pkg;
+                TextView chip = new TextView(this);
+                chip.setText(str.otaOnlineModeBadge(pkg.kind, pkg.superMode));
+                chip.setTextColor(onlineResolution.legacyFallback ? theme.warnFg : theme.mesaChipFg);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                chip.setPadding(theme.dp(10), theme.dp(4), theme.dp(10), theme.dp(4));
+                chip.setBackground(theme.roundedRect(onlineResolution.legacyFallback ? theme.warnBg : theme.mesaChipBg, 999f));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                clp.bottomMargin = theme.dp(8);
+                resBox.addView(chip, clp);
+
+                TextView verTv = new TextView(this);
+                verTv.setText(str.otaOnlineAvailableTitle(onlineResolution.targetVersion));
+                verTv.setTextColor(theme.textPrimary);
+                verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                verTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                resBox.addView(verTv);
+
+                String cl = Locale.getDefault().getLanguage().startsWith("zh")
+                        ? onlineResolution.changelogZh : onlineResolution.changelogEn;
+                if (cl != null && !cl.isEmpty()) {
+                    TextView clTv = new TextView(this);
+                    clTv.setText(cl);
+                    clTv.setTextColor(theme.textSecondary);
+                    clTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    clTv.setLineSpacing(theme.dp(2), 1.0f);
+                    LinearLayout.LayoutParams cllp = new LinearLayout.LayoutParams(-1, -2);
+                    cllp.topMargin = theme.dp(4);
+                    resBox.addView(clTv, cllp);
+                }
+
+                TextView savTv = new TextView(this);
+                savTv.setText(str.otaOnlineSavings(pkg.archiveBytes, onlineResolution.referenceFullBytes));
+                savTv.setTextColor(theme.primary);
+                savTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                savTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+                slp.topMargin = theme.dp(6);
+                resBox.addView(savTv, slp);
+
+                if (onlineResolution.legacyFallback) {
+                    TextView noteTv = new TextView(this);
+                    noteTv.setText(str.otaOnlineLegacyNote());
+                    noteTv.setTextColor(theme.warnFg);
+                    noteTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    noteTv.setLineSpacing(theme.dp(2), 1.0f);
+                    noteTv.setPadding(theme.dp(10), theme.dp(8), theme.dp(10), theme.dp(8));
+                    noteTv.setBackground(theme.roundedRect(theme.warnBg, 12f));
+                    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
+                    nlp.topMargin = theme.dp(8);
+                    resBox.addView(noteTv, nlp);
+                }
+            } else if (OnlineOtaCatalog.Resolution.STATUS_FULL_MANUAL.equals(onlineResolution.status)
+                    && onlineResolution.pkg != null) {
+                TextView tv = new TextView(this);
+                tv.setText(str.otaOnlineFullManualNote(onlineResolution.pkg.archiveName, onlineResolution.pkg.releasePage));
+                tv.setTextColor(theme.warnFg);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                resBox.addView(tv);
+            } else {
+                TextView tv = new TextView(this);
+                tv.setText(str.otaOnlineNoMatch());
+                tv.setTextColor(theme.textSecondary);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                resBox.addView(tv);
+            }
+            card.addView(resBox, rlp);
+        }
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(-1, -2);
+        brlp.topMargin = theme.dp(16);
+
+        if (downloadingOnline && downloadCancelled != null) {
+            btnRow.addView(buildPillButton(
+                    str.otaOnlineCancelDownloadButton(),
+                    theme.warnBg,
+                    theme.warnFg,
+                    0,
+                    true,
+                    () -> {
+                        if (downloadCancelled != null) downloadCancelled.set(true);
+                    }));
+        } else {
+            if (onlineResolution != null
+                    && OnlineOtaCatalog.Resolution.STATUS_UPDATE_AVAILABLE.equals(onlineResolution.status)
+                    && onlineResolution.pkg != null) {
+                final OnlineOtaCatalog.DeltaPackage pkg = onlineResolution.pkg;
+                btnRow.addView(buildPillButton(
+                        str.otaOnlineDownloadButton(),
+                        theme.primary,
+                        theme.onPrimary,
+                        0,
+                        !busy && !checkingOnline && otaState.bridgeReady,
+                        () -> startOnlineDownload(pkg)));
+                View sp = new View(this);
+                btnRow.addView(sp, new LinearLayout.LayoutParams(theme.dp(8), 1));
+            }
+            btnRow.addView(buildPillButton(
+                    str.otaOnlineCheckButton(),
+                    onlineResolution != null && OnlineOtaCatalog.Resolution.STATUS_UPDATE_AVAILABLE.equals(onlineResolution.status)
+                            ? theme.cardAlt : theme.primary,
+                    onlineResolution != null && OnlineOtaCatalog.Resolution.STATUS_UPDATE_AVAILABLE.equals(onlineResolution.status)
+                            ? theme.textPrimary : theme.onPrimary,
+                    0,
+                    !busy && !checkingOnline,
+                    this::checkOnlineUpdates));
+            View sp2 = new View(this);
+            btnRow.addView(sp2, new LinearLayout.LayoutParams(theme.dp(8), 1));
+            btnRow.addView(buildPillButton(
+                    str.otaOnlineMirrorToggle(preferMirror),
+                    preferMirror ? theme.primaryContainer : theme.cardAlt,
+                    preferMirror ? theme.onPrimaryContainer : theme.textSecondary,
+                    0,
+                    !busy && !checkingOnline,
+                    () -> {
+                        preferMirror = !preferMirror;
+                        renderPage();
+                    }));
+        }
+        card.addView(btnRow, brlp);
+        return card;
+    }
+
     private View buildSelectPackageCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -908,7 +1189,8 @@ public final class SystemUpdateActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        boolean willBeOffline = pkg.superIncluded || wipeDataSelected || !"manifest".equals(pkg.packageKind);
+        boolean willBeOffline = pkg.superIncluded || wipeDataSelected
+                || (!"manifest".equals(pkg.packageKind) && !"hpatch-delta".equals(pkg.packageKind));
         boolean canInstall = !busy && otaState.bridgeReady && pkg.superCompatible;
         int bg = wipeDataSelected ? theme.dangerBadgeFg : theme.primary;
         int fg = wipeDataSelected ? (theme.dark ? 0xFF3E0A06 : 0xFFFFFFFF) : theme.onPrimary;

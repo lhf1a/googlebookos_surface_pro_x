@@ -11,6 +11,7 @@ ESP_DIR="${SPX_OTA_ESP:-/media/esp}"
 RUN_DIR="${SPX_OTA_RUN:-/run}"
 ETC_DIR="${SPX_OTA_ETC:-/etc}"
 OTA_TOOL="${SPX_OTA_TOOL:-/bin/spx-ota-tool}"
+HPATCHZ="${SPX_OTA_HPATCHZ:-/bin/hpatchz}"
 INTERNAL_INSTALLER="${SPX_OTA_INSTALLER:-/bin/spx-internal-install}"
 SUPER_DEV="${SPX_OTA_SUPER_DEV:-/dev/block/by-name/super}"
 LOCK_DIR="${SPX_OTA_LOCK_DIR:-/run/spx-ota-boot-lock}"
@@ -463,8 +464,16 @@ publish_state() {
         _last_err="$(read_kv_file "$ESP_DIR/SPX-OTA-RESULT.txt" "ERROR")"
     fi
 
+    _bridge_ver=1
+    _caps="spxdlt01"
+    if [ -x "$HPATCHZ" ]; then
+        _bridge_ver=2
+        _caps="spxdlt01,hpatchz,esp-hpatch,super-hpatch"
+    fi
+
     _body="$(cat <<EOF
-ota_bridge_version=1
+ota_bridge_version=$_bridge_ver
+ota_capabilities=$_caps
 current_version=$_ver
 current_commit=$_commit
 current_kernel=$_krel
@@ -549,12 +558,177 @@ inspect_staged_package() {
         rm -rf "$_work"
         mkdir -p "$_work"
         if ! tar -xzf "$STAGED_PKG" -C "$_work" ota-manifest.kv ota-files.tsv 2>/dev/null; then
-            rm -rf "$_work" "$STAGED_PKG"
-            send_reply "$_dir" "$_nonce" "ERROR" "invalid_ota_manifest"
-            return 0
+            if ! tar -xzf "$STAGED_PKG" -C "$_work" ota-manifest.kv 2>/dev/null; then
+                rm -rf "$_work" "$STAGED_PKG"
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_ota_manifest"
+                return 0
+            fi
         fi
         _schema="$(read_kv_file "$_work/ota-manifest.kv" "SCHEMA")"
-        if [ "$_schema" != "1" ]; then
+        if [ "$_schema" = "2" ]; then
+            _pkg_type="$(read_kv_file "$_work/ota-manifest.kv" "PACKAGE_TYPE")"
+            if [ "$_pkg_type" != "hpatch-delta" ]; then
+                rm -rf "$_work" "$STAGED_PKG"
+                send_reply "$_dir" "$_nonce" "ERROR" "unsupported_manifest_schema"
+                return 0
+            fi
+            if [ ! -x "$HPATCHZ" ]; then
+                rm -rf "$_work" "$STAGED_PKG"
+                send_reply "$_dir" "$_nonce" "ERROR" "unsupported_hpatch_runtime"
+                return 0
+            fi
+            _ver="$(read_kv_file "$_work/ota-manifest.kv" "VERSION")"
+            _krel="$(read_kv_file "$_work/ota-manifest.kv" "KERNEL_RELEASE")"
+            _commit="$(read_kv_file "$_work/ota-manifest.kv" "BUILD_COMMIT")"
+            _super_inc="$(read_kv_file "$_work/ota-manifest.kv" "SUPER_INCLUDED")"
+            _super_mode="$(read_kv_file "$_work/ota-manifest.kv" "SUPER_MODE")"
+            _super_hpatch_tsv="$(read_kv_file "$_work/ota-manifest.kv" "SUPER_HPATCH_TSV")"
+            _esp_hpatch_tsv="$(read_kv_file "$_work/ota-manifest.kv" "ESP_HPATCH_TSV")"
+            _super_sha="$(read_kv_file "$_work/ota-manifest.kv" "SUPER_SHA256")"
+            _super_sz="$(read_kv_file "$_work/ota-manifest.kv" "SUPER_BYTES")"
+            _req_super="$(read_kv_file "$_work/ota-manifest.kv" "REQUIRED_SUPER_SHA256")"
+            _esp_mode="$(read_kv_file "$_work/ota-manifest.kv" "ESP_MODE")"
+            [ -n "$_super_sz" ] || _super_sz="0"
+            if [ "$_super_mode" = "hpatch" ]; then
+                _super_inc="1"
+            else
+                [ "$_super_inc" = "1" ] || _super_inc="0"
+            fi
+            if ! is_safe_relpath "$_esp_hpatch_tsv" || ! tar -xzf "$STAGED_PKG" -C "$_work" "$_esp_hpatch_tsv" 2>/dev/null; then
+                rm -rf "$_work" "$STAGED_PKG"
+                send_reply "$_dir" "$_nonce" "ERROR" "invalid_esp_hpatch_manifest"
+                return 0
+            fi
+            _file_cnt="$(awk 'NF>0 {c++} END {print c+0}' "$_work/$_esp_hpatch_tsv")"
+            _esp_total_bytes="$(awk -F '\t' '$1=="PUT"||$1=="HPATCH"||$1=="HPATCH_GZ"||$1=="COPY_ESP" {s+=$5} END {printf "%.0f", s+0}' "$_work/$_esp_hpatch_tsv")"
+            _has_gz="$(awk -F '\t' '$1=="HPATCH_GZ" {print 1; exit}' "$_work/$_esp_hpatch_tsv")"
+            if [ "$_super_inc" = "1" ] && [ "$_target_super_bytes" -gt 0 ]; then
+                _super_fits="$(awk -v t="$_target_super_bytes" -v n="$_super_sz" 'BEGIN { print (t >= n) ? 1 : 0 }')"
+                if [ "$_super_fits" != "1" ]; then
+                    rm -rf "$_work" "$STAGED_PKG"
+                    send_reply "$_dir" "$_nonce" "ERROR" "super_partition_too_small"
+                    return 0
+                fi
+            fi
+            _df_mb="$(df -Pk "$OTA_DATA_DIR" 2>/dev/null | awk 'NR==2 { printf "%.0f", $4 / 1024 }')"
+            if [ "$_super_inc" = "1" ]; then
+                _need_mb="$(awk -v s="$_super_sz" -v p="$_pkg_bytes" 'BEGIN { printf "%.0f", ((s + p) / 1048576) + 512 }')"
+            elif [ "$_has_gz" = "1" ]; then
+                _need_mb="1200"
+            else
+                _need_mb="256"
+            fi
+            if [ -n "$_df_mb" ] && [ "$_df_mb" -lt "$_need_mb" ] 2>/dev/null; then
+                rm -rf "$_work" "$STAGED_PKG"
+                send_reply "$_dir" "$_nonce" "ERROR" "insufficient_data_space"
+                return 0
+            fi
+            _cur_super="$(read_kv_file "$ETC_DIR/spx-ota-info" "SPX_OTA_SUPER_SHA256")"
+            _super_compat=1
+            if [ "$_super_mode" = "hpatch" ]; then
+                if ! "$OTA_TOOL" capabilities 2>/dev/null | grep -qx 'extract-slice'; then
+                    rm -rf "$_work" "$STAGED_PKG"
+                    send_reply "$_dir" "$_nonce" "ERROR" "unsupported_hpatch_runtime"
+                    return 0
+                fi
+                if ! is_safe_relpath "$_super_hpatch_tsv" || ! tar -xzf "$STAGED_PKG" -C "$_work" "$_super_hpatch_tsv" 2>/dev/null; then
+                    rm -rf "$_work" "$STAGED_PKG"
+                    send_reply "$_dir" "$_nonce" "ERROR" "invalid_super_hpatch_manifest"
+                    return 0
+                fi
+                _slices_file="$ETC_DIR/sq2-ssd-super-slices"
+                _delta_cnt=0
+                while IFS='	' read -r _sn _do _db _sb _ss _ds _da _sc; do
+                    [ -n "$_sn" ] || continue
+                    _delta_cnt=$(( _delta_cnt + 1 ))
+                    _cand_list=""
+                    if [ -r "$_slices_file" ]; then
+                        _eo="$(awk -v n="$_sn" -v sz="$_sb" '$1 == n && $3 == sz { print $2; exit }' "$_slices_file" 2>/dev/null || true)"
+                        [ -n "$_eo" ] && _cand_list="$_eo"
+                    fi
+                    for _c in $(printf '%s\n' "$_sc" | tr ',' ' '); do
+                        case "$_c" in ''|*[!0-9]*) continue ;; esac
+                        case " $_cand_list " in *" $_c "*) ;; *) _cand_list="$_cand_list $_c" ;; esac
+                    done
+                    _matched=0
+                    for _co in $_cand_list; do
+                        if [ "$_target_super_bytes" -gt 0 ]; then
+                            _ok_rng="$(awk -v o="$_co" -v l="$_sb" -v m="$_target_super_bytes" 'BEGIN { print (o + l <= m) ? 1 : 0 }')"
+                            [ "$_ok_rng" = "1" ] || continue
+                        fi
+                        _got_s="$("$OTA_TOOL" slice-sha256 "$SUPER_DEV" "$_co" "$_sb" 2>/dev/null || true)"
+                        if [ "$_got_s" = "$_ss" ]; then
+                            _matched=1
+                            break
+                        fi
+                    done
+                    if [ "$_matched" != "1" ]; then
+                        _super_compat=0
+                        break
+                    fi
+                done < "$_work/$_super_hpatch_tsv"
+                [ "$_delta_cnt" -gt 0 ] || _super_compat=0
+            elif [ "$_super_inc" = "0" ] && [ -n "$_req_super" ] && [ -n "$_cur_super" ] && [ "$_req_super" != "$_cur_super" ]; then
+                _super_compat=0
+            fi
+            if [ "$_super_compat" = "1" ]; then
+                while IFS='	' read -r _act _dst_rel _src_or_arc _f4 _f5 _f6 _f7 _f8; do
+                    [ -n "$_act" ] || continue
+                    case "$_act" in
+                        HPATCH_GZ)
+                            _src_rel="$_src_or_arc"
+                            _src_raw_sha="$_f6"
+                            if ! is_safe_relpath "$_src_rel" || [ ! -f "$ESP_DIR/$_src_rel" ] || [ -L "$ESP_DIR/$_src_rel" ]; then
+                                _super_compat=0
+                                break
+                            fi
+                            _got_raw="$(gzip -dc "$ESP_DIR/$_src_rel" 2>/dev/null | "$OTA_TOOL" sha256 - 2>/dev/null || true)"
+                            if [ "$_got_raw" != "$_src_raw_sha" ]; then
+                                _super_compat=0
+                                break
+                            fi
+                            ;;
+                        HPATCH)
+                            _src_rel="$_src_or_arc"
+                            _src_sha="$_f6"
+                            if ! is_safe_relpath "$_src_rel" || [ ! -f "$ESP_DIR/$_src_rel" ] || [ -L "$ESP_DIR/$_src_rel" ]; then
+                                _super_compat=0
+                                break
+                            fi
+                            _got_src="$("$OTA_TOOL" sha256 "$ESP_DIR/$_src_rel" 2>/dev/null || true)"
+                            if [ "$_got_src" != "$_src_sha" ]; then
+                                _super_compat=0
+                                break
+                            fi
+                            ;;
+                    esac
+                done < "$_work/$_esp_hpatch_tsv"
+            fi
+            rm -rf "$_work"
+            _meta="$(cat <<EOF
+package_kind=hpatch-delta
+package_sha256=$_pkg_sha
+package_bytes=$_pkg_bytes
+version=$_ver
+kernel_release=$_krel
+build_commit=$_commit
+super_included=$_super_inc
+super_mode=$_super_mode
+super_sha256=$_super_sha
+super_bytes=$_super_sz
+super_compatible=$_super_compat
+esp_mode=$_esp_mode
+esp_bytes=$_esp_total_bytes
+file_count=$_file_cnt
+EOF
+)"
+            printf '%s\n' "$_meta" > "$STAGED_META"
+            chmod 600 "$STAGED_META" 2>/dev/null || true
+            publish_progress "$_dir" "ready" "100" ""
+            send_reply "$_dir" "$_nonce" "OK" "$_meta"
+            return 0
+        fi
+        if [ "$_schema" != "1" ] || [ ! -f "$_work/ota-files.tsv" ]; then
             rm -rf "$_work" "$STAGED_PKG"
             send_reply "$_dir" "$_nonce" "ERROR" "unsupported_manifest_schema"
             return 0
@@ -826,6 +1000,170 @@ apply_online_manifest_esp() {
     return 0
 }
 
+apply_online_hpatch_esp() {
+    _ao_dir="$1"
+    _ao_ver="$2"
+    _stage_dir="$OTA_DATA_DIR/stage"
+    _out_dir="$_stage_dir/out"
+    rm -rf "$_stage_dir"
+    mkdir -p "$_stage_dir/meta" "$_stage_dir/pkg" "$_out_dir" "$_stage_dir/tmp"
+
+    publish_progress "$_ao_dir" "extracting" "15" ""
+    tar -xzf "$STAGED_PKG" -C "$_stage_dir/meta" ota-manifest.kv 2>/dev/null || { rm -rf "$_stage_dir"; return 1; }
+    _esp_tsv_rel="$(read_kv_file "$_stage_dir/meta/ota-manifest.kv" "ESP_HPATCH_TSV")"
+    is_safe_relpath "$_esp_tsv_rel" || { rm -rf "$_stage_dir"; return 1; }
+    tar -xzf "$STAGED_PKG" -C "$_stage_dir/meta" "$_esp_tsv_rel" 2>/dev/null || { rm -rf "$_stage_dir"; return 1; }
+    tar -xzf "$STAGED_PKG" -C "$_stage_dir/pkg" payload/esp-hpatch 2>/dev/null || { rm -rf "$_stage_dir"; return 1; }
+
+    _esp_tsv="$_stage_dir/meta/$_esp_tsv_rel"
+    _total="$(awk 'NF>0 {c++} END {print c+0}' "$_esp_tsv")"
+    [ "$_total" -gt 0 ] || { rm -rf "$_stage_dir"; return 1; }
+
+    # Phase 1: Reconstruct & verify every target into $_out_dir before touching ESP.
+    _idx=0
+    while IFS='	' read -r _act _dst_rel _src_or_arc _f4 _f5 _f6 _f7 _f8; do
+        [ -n "$_act" ] || continue
+        _idx=$(( _idx + 1 ))
+        _pct=$(( 20 + (_idx * 45) / _total ))
+        is_safe_relpath "$_dst_rel" || { rm -rf "$_stage_dir"; return 1; }
+        if is_preserved_esp_path "$_dst_rel"; then
+            continue
+        fi
+        case "$_act" in
+            PUT)
+                _blob_rel="$_src_or_arc"
+                _dst_sha="$_f4"
+                is_safe_relpath "$_blob_rel" && is_hex64 "$_dst_sha" || { rm -rf "$_stage_dir"; return 1; }
+                _src="$_stage_dir/pkg/$_blob_rel"
+                [ -f "$_src" ] && [ ! -L "$_src" ] || { rm -rf "$_stage_dir"; return 1; }
+                _got="$("$OTA_TOOL" sha256 "$_src" 2>/dev/null || true)"
+                [ "$_got" = "$_dst_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                _dst_out="$_out_dir/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || { rm -rf "$_stage_dir"; return 1; }
+                cp "$_src" "$_dst_out" || { rm -rf "$_stage_dir"; return 1; }
+                publish_progress "$_ao_dir" "verifying" "$_pct" "$_dst_rel"
+                ;;
+            HPATCH)
+                _src_rel="$_src_or_arc"
+                _dst_sha="$_f4"
+                _src_sha="$_f6"
+                _patch_rel="$_f7"
+                is_safe_relpath "$_src_rel" && is_safe_relpath "$_patch_rel" && is_hex64 "$_src_sha" && is_hex64 "$_dst_sha" || { rm -rf "$_stage_dir"; return 1; }
+                [ -f "$ESP_DIR/$_src_rel" ] && [ ! -L "$ESP_DIR/$_src_rel" ] || { rm -rf "$_stage_dir"; return 1; }
+                _patch="$_stage_dir/pkg/$_patch_rel"
+                [ -f "$_patch" ] && [ ! -L "$_patch" ] || { rm -rf "$_stage_dir"; return 1; }
+                _got_s="$("$OTA_TOOL" sha256 "$ESP_DIR/$_src_rel" 2>/dev/null || true)"
+                [ "$_got_s" = "$_src_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                _dst_out="$_out_dir/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || { rm -rf "$_stage_dir"; return 1; }
+                publish_progress "$_ao_dir" "patching" "$_pct" "$_dst_rel"
+                "$HPATCHZ" -s-64m -f "$ESP_DIR/$_src_rel" "$_patch" "$_dst_out" >/dev/null 2>&1 || { rm -rf "$_stage_dir"; return 1; }
+                _got_d="$("$OTA_TOOL" sha256 "$_dst_out" 2>/dev/null || true)"
+                [ "$_got_d" = "$_dst_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                ;;
+            HPATCH_GZ)
+                _src_rel="$_src_or_arc"
+                _dst_raw_sha="$_f4"
+                _src_raw_sha="$_f6"
+                _patch_rel="$_f7"
+                is_safe_relpath "$_src_rel" && is_safe_relpath "$_patch_rel" && is_hex64 "$_src_raw_sha" && is_hex64 "$_dst_raw_sha" || { rm -rf "$_stage_dir"; return 1; }
+                [ -f "$ESP_DIR/$_src_rel" ] && [ ! -L "$ESP_DIR/$_src_rel" ] || { rm -rf "$_stage_dir"; return 1; }
+                _patch="$_stage_dir/pkg/$_patch_rel"
+                [ -f "$_patch" ] && [ ! -L "$_patch" ] || { rm -rf "$_stage_dir"; return 1; }
+                _old_raw="$_stage_dir/tmp/old.raw"
+                _new_raw="$_stage_dir/tmp/new.raw"
+                rm -f "$_old_raw" "$_new_raw" 2>/dev/null || true
+                publish_progress "$_ao_dir" "patching" "$_pct" "$_dst_rel"
+                gzip -dc "$ESP_DIR/$_src_rel" > "$_old_raw" 2>/dev/null || { rm -rf "$_stage_dir"; return 1; }
+                _got_sr="$("$OTA_TOOL" sha256 "$_old_raw" 2>/dev/null || true)"
+                [ "$_got_sr" = "$_src_raw_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                "$HPATCHZ" -s-64m -f "$_old_raw" "$_patch" "$_new_raw" >/dev/null 2>&1 || { rm -rf "$_stage_dir"; return 1; }
+                rm -f "$_old_raw" 2>/dev/null || true
+                _got_dr="$("$OTA_TOOL" sha256 "$_new_raw" 2>/dev/null || true)"
+                [ "$_got_dr" = "$_dst_raw_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                _dst_out="$_out_dir/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || { rm -rf "$_stage_dir"; return 1; }
+                gzip -c "$_new_raw" > "$_dst_out" 2>/dev/null || { rm -rf "$_stage_dir"; return 1; }
+                rm -f "$_new_raw" 2>/dev/null || true
+                _got_gzr="$(gzip -dc "$_dst_out" 2>/dev/null | "$OTA_TOOL" sha256 - 2>/dev/null || true)"
+                [ "$_got_gzr" = "$_dst_raw_sha" ] || { rm -rf "$_stage_dir"; return 1; }
+                ;;
+            COPY_ESP)
+                _src_built_rel="$_src_or_arc"
+                _dst_sha="$_f4"
+                is_safe_relpath "$_src_built_rel" && is_hex64 "$_dst_sha" || { rm -rf "$_stage_dir"; return 1; }
+                _src_built="$_out_dir/$_src_built_rel"
+                [ -f "$_src_built" ] || { rm -rf "$_stage_dir"; return 1; }
+                _dst_out="$_out_dir/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || { rm -rf "$_stage_dir"; return 1; }
+                cp "$_src_built" "$_dst_out" || { rm -rf "$_stage_dir"; return 1; }
+                ;;
+            DEL)
+                ;;
+            *)
+                rm -rf "$_stage_dir"
+                return 1
+                ;;
+        esac
+    done < "$_esp_tsv"
+
+    # Phase 2: Atomically commit verified files to ESP.
+    _idx=0
+    while IFS='	' read -r _act _dst_rel _src_or_arc _f4 _f5 _f6 _f7 _f8; do
+        [ -n "$_act" ] || continue
+        _idx=$(( _idx + 1 ))
+        _pct=$(( 65 + (_idx * 30) / _total ))
+        if is_preserved_esp_path "$_dst_rel"; then
+            continue
+        fi
+        case "$_act" in
+            PUT|HPATCH|HPATCH_GZ|COPY_ESP)
+                _dst="$ESP_DIR/$_dst_rel"
+                mkdir -p "${_dst%/*}" || { rm -rf "$_stage_dir"; return 1; }
+                _tmp="$_dst.spxtmp"
+                rm -f "$_tmp" 2>/dev/null || true
+                cp "$_out_dir/$_dst_rel" "$_tmp" || { rm -f "$_tmp"; rm -rf "$_stage_dir"; return 1; }
+                sync 2>/dev/null || true
+                if [ "$_act" = "HPATCH_GZ" ]; then
+                    _got="$(gzip -dc "$_tmp" 2>/dev/null | "$OTA_TOOL" sha256 - 2>/dev/null || true)"
+                    [ "$_got" = "$_f4" ] || { rm -f "$_tmp"; rm -rf "$_stage_dir"; return 1; }
+                elif [ "$_act" = "COPY_ESP" ]; then
+                    _src_sum="$("$OTA_TOOL" sha256 "$_out_dir/$_dst_rel" 2>/dev/null || true)"
+                    _got="$("$OTA_TOOL" sha256 "$_tmp" 2>/dev/null || true)"
+                    [ "$_got" = "$_src_sum" ] || { rm -f "$_tmp"; rm -rf "$_stage_dir"; return 1; }
+                else
+                    _got="$("$OTA_TOOL" sha256 "$_tmp" 2>/dev/null || true)"
+                    [ "$_got" = "$_f4" ] || { rm -f "$_tmp"; rm -rf "$_stage_dir"; return 1; }
+                fi
+                mv -f "$_tmp" "$_dst" || { rm -f "$_tmp"; rm -rf "$_stage_dir"; return 1; }
+                sync 2>/dev/null || true
+                publish_progress "$_ao_dir" "applying" "$_pct" "$_dst_rel"
+                ;;
+            DEL)
+                rm -f "$ESP_DIR/$_dst_rel" 2>/dev/null || true
+                ;;
+        esac
+    done < "$_esp_tsv"
+
+    ensure_grub_boots_sq2nat "$ESP_DIR" "$_out_dir/EFI/BOOT/grub.cfg"
+
+    rm -rf "$_stage_dir" "$STAGED_PKG" "$STAGED_META" 2>/dev/null || true
+    _res_tmp="$ESP_DIR/SPX-OTA-RESULT.txt.tmp"
+    {
+        printf 'STATUS=APPLIED_PENDING_REBOOT\n'
+        printf 'VERSION=%s\n' "$_ao_ver"
+        printf 'PACKAGE_KIND=hpatch-delta\n'
+        printf 'APPLY_SUPER=0\n'
+        printf 'WIPE_DATA=0\n'
+        printf 'ERROR=\n'
+    } > "$_res_tmp"
+    sync 2>/dev/null || true
+    mv -f "$_res_tmp" "$ESP_DIR/SPX-OTA-RESULT.txt"
+    sync 2>/dev/null || true
+    publish_progress "$_ao_dir" "done" "100" ""
+    return 0
+}
+
 install_staged_package() {
     _dir="$1"
     _nonce="$2"
@@ -851,12 +1189,23 @@ install_staged_package() {
     _ver="$(read_kv_file "$STAGED_META" "version")"
     _super_compat="$(read_kv_file "$STAGED_META" "super_compatible")"
 
-    if [ "$_kind" = "manifest" ] && [ "$_super_compat" = "0" ] && { [ "$_super_inc" = "0" ] || [ "$_super_mode" = "delta" ]; }; then
+    if { [ "$_kind" = "manifest" ] || [ "$_kind" = "hpatch-delta" ]; } && [ "$_super_compat" = "0" ] && { [ "$_super_inc" = "0" ] || [ "$_super_mode" = "delta" ] || [ "$_super_mode" = "hpatch" ]; }; then
         send_reply "$_dir" "$_nonce" "ERROR" "super_baseline_mismatch"
         return 0
     fi
 
-    # Fast online path: ESP-only manifest update + keep user data.
+    # Fast online path: ESP-only manifest or hpatch-delta update + keep user data.
+    if [ "$_kind" = "hpatch-delta" ] && [ "$_super_inc" = "0" ] && [ "$_wipe" = "0" ]; then
+        if apply_online_hpatch_esp "$_dir" "$_ver"; then
+            publish_state "$_dir" || true
+            send_reply "$_dir" "$_nonce" "OK" "ONLINE_APPLIED"
+        else
+            publish_progress "$_dir" "error" "0" "apply_failed"
+            publish_state "$_dir" || true
+            send_reply "$_dir" "$_nonce" "ERROR" "online_apply_failed"
+        fi
+        return 0
+    fi
     if [ "$_kind" = "manifest" ] && [ "$_super_inc" = "0" ] && [ "$_wipe" = "0" ]; then
         if apply_online_manifest_esp "$_dir" "$_ver"; then
             publish_state "$_dir" || true

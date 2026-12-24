@@ -7,6 +7,7 @@ Installs:
 - /etc/spx-ota-info   (build version, commit, kernel release, baseline super hash)
 """
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import re
 import shutil
@@ -173,6 +174,27 @@ def update_ota_info_super_sha256(info_bytes, super_sha256):
     return ''.join(f'{k}={kv.get(k, "")}\n' for k in order).encode('utf-8')
 
 
+def find_hpatchz_arm64_bytes():
+    """Locate prebuilt static ARM64 hpatchz binary if available."""
+    candidates = []
+    env_path = os.environ.get('SPX_HPATCHZ_ARM64')
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.extend([
+        ROOT / 'out/hdiffpatch-bin/aarch64/hpatchz',
+        Path('/mnt/spx-workspace/toolchains/hdiffpatch/aarch64/hpatchz'),
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            data = cand.read_bytes()
+            require(
+                data[:6] == b'\x7fELF\x02\x01' and int.from_bytes(data[18:20], 'little') == 183,
+                f'hpatchz binary is not an ARM64 ELF: {cand}',
+            )
+            return data
+    return None
+
+
 def install(
     records,
     bodies,
@@ -182,6 +204,7 @@ def install(
     source_commit=None,
     super_sha256='',
     build_date=None,
+    hpatchz_binary=None,
 ):
     """Install OTA tool, early-boot applier, Android root daemon, and metadata."""
     if compiled_ota_tool is None:
@@ -213,6 +236,18 @@ def install(
 
     bodies['bin/spx-ota-tool'] = compiled_ota_tool
     records['bin/spx-ota-tool'] = new_record(0o100755)
+    installed_names = ['bin/spx-ota-tool', 'bin/spx-ota-stage', 'bin/spx-ota-boot', 'bin/spx-internal-install', 'etc/spx-ota-info']
+    if hpatchz_binary is None:
+        hpatchz_binary = find_hpatchz_arm64_bytes()
+    if hpatchz_binary is not None:
+        require(
+            hpatchz_binary[:6] == b'\x7fELF\x02\x01'
+            and int.from_bytes(hpatchz_binary[18:20], 'little') == 183,
+            'Provided hpatchz is not an ARM64 ELF binary',
+        )
+        bodies['bin/hpatchz'] = hpatchz_binary
+        records['bin/hpatchz'] = new_record(0o100755)
+        installed_names.append('bin/hpatchz')
     bodies['bin/spx-ota-stage'] = stage_bytes
     records['bin/spx-ota-stage'] = new_record(0o100755)
     bodies['bin/spx-ota-boot'] = boot_bytes
@@ -225,7 +260,7 @@ def install(
     if 'init' in bodies:
         bodies['init'] = patch_init_for_ota(bodies['init'])
 
-    for name in ('bin/spx-ota-tool', 'bin/spx-ota-stage', 'bin/spx-ota-boot', 'bin/spx-internal-install', 'etc/spx-ota-info'):
+    for name in installed_names:
         for parent in Path(name).parents:
             key = parent.as_posix()
             if key != '.' and key not in records:

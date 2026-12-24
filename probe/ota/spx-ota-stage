@@ -9,6 +9,7 @@ export PATH="${SPX_OTA_PATH:-/bin:/sbin:/usr/bin:/usr/sbin}"
 ESP_DIR="${SPX_OTA_ESP:-/media/esp}"
 RUN_DIR="${SPX_OTA_RUN:-/run/spx-ota}"
 OTA_TOOL="${SPX_OTA_TOOL:-/bin/spx-ota-tool}"
+HPATCHZ="${SPX_OTA_HPATCHZ:-/bin/hpatchz}"
 SUPER_DEV="${SPX_OTA_SUPER_DEV:-/dev/block/by-name/super}"
 SUPER_SLICES_FILE="${SPX_OTA_SUPER_SLICES:-/etc/sq2-ssd-super-slices}"
 DATA_DEV="${SPX_OTA_DATA_DEV:-/dev/block/by-name/userdata}"
@@ -366,7 +367,7 @@ log_quiet "Starting offline OTA: kind=$PACKAGE_KIND version=$VERSION apply_super
 is_safe_relpath "$PACKAGE_REL" || fail_ota "invalid_package_path"
 is_hex64 "$PACKAGE_SHA256" || fail_ota "invalid_package_sha256"
 case "$PACKAGE_KIND" in
-    manifest|full-img|full-img-gz) ;;
+    manifest|hpatch-delta|full-img|full-img-gz) ;;
     *) fail_ota "unsupported_package_kind" ;;
 esac
 case "$APPLY_SUPER" in 0|1) ;; *) fail_ota "invalid_apply_super" ;; esac
@@ -832,9 +833,237 @@ perform_clean_wipe() {
     log "Clean install data wipe complete."
 }
 
+apply_hpatch_delta_package() {
+    mkdir -p "$RUN_DIR/work/meta"
+    step 2 5 "Reading HDiffPatch OTA manifest..."
+    extract_manifest_member_fast "$RUN_DIR/work/meta" ota-manifest.kv || fail_ota "manifest_extract_failed"
+    [ -f "$RUN_DIR/work/meta/ota-manifest.kv" ] || fail_ota "manifest_kv_missing"
+
+    M_SUPER_INCLUDED="0"
+    M_SUPER_MODE="none"
+    M_SUPER_HPATCH_TSV=""
+    M_ESP_HPATCH_TSV=""
+    M_SUPER_SHA256=""
+    M_SUPER_BYTES="0"
+    M_VERSION=""
+    while IFS='=' read -r _k _v; do
+        _v="$(printf '%s' "$_v" | tr -d '\r')"
+        case "$_k" in
+            SUPER_INCLUDED) M_SUPER_INCLUDED="$_v" ;;
+            SUPER_MODE) M_SUPER_MODE="$_v" ;;
+            SUPER_HPATCH_TSV) M_SUPER_HPATCH_TSV="$_v" ;;
+            ESP_HPATCH_TSV) M_ESP_HPATCH_TSV="$_v" ;;
+            SUPER_SHA256) M_SUPER_SHA256="$_v" ;;
+            SUPER_BYTES) M_SUPER_BYTES="$_v" ;;
+            VERSION) M_VERSION="$_v" ;;
+        esac
+    done < "$RUN_DIR/work/meta/ota-manifest.kv"
+    if [ -n "$M_VERSION" ]; then
+        VERSION="$M_VERSION"
+    fi
+
+    [ -x "$HPATCHZ" ] || fail_ota "missing_hpatchz"
+    is_safe_relpath "$M_ESP_HPATCH_TSV" || fail_ota "invalid_esp_hpatch_tsv_path"
+
+    _stage_dir="$DATA_ROOT/ota/super-stage"
+    _pkg_dir="$_stage_dir/pkg"
+    _esp_out="$_stage_dir/esp-out"
+    _tmp_dir="$_stage_dir/tmp"
+    rm -rf "$_stage_dir" 2>/dev/null || true
+    mkdir -p "$_pkg_dir" "$_esp_out" "$_tmp_dir" || fail_ota "super_stage_mkdir_failed"
+
+    if [ "$M_SUPER_MODE" = "hpatch" ]; then
+        APPLY_SUPER="1"
+        is_safe_relpath "$M_SUPER_HPATCH_TSV" || fail_ota "invalid_super_hpatch_tsv_path"
+        is_hex64 "$M_SUPER_SHA256" || fail_ota "invalid_manifest_super_sha256"
+        is_uint "$M_SUPER_BYTES" && [ "$M_SUPER_BYTES" -gt 0 ] 2>/dev/null || fail_ota "invalid_manifest_super_bytes"
+        _target_super_bytes="$(block_size_bytes "$SUPER_DEV")" || fail_ota "super_size_read_failed"
+        _super_fits="$(awk -v t="$_target_super_bytes" -v n="$M_SUPER_BYTES" 'BEGIN { print (t >= n) ? 1 : 0 }')"
+        [ "$_super_fits" = "1" ] || fail_ota "super_partition_too_small"
+        "$OTA_TOOL" capabilities 2>/dev/null | grep -qx 'extract-slice' || fail_ota "ota_tool_missing_extract_slice"
+
+        step 3 5 "Applying incremental system update (super-hpatch)..."
+        extract_manifest_member_fast "$RUN_DIR/work/meta" "$M_SUPER_HPATCH_TSV" "$M_ESP_HPATCH_TSV" || fail_ota "hpatch_tsv_extract_failed"
+        _sh_tsv="$RUN_DIR/work/meta/$M_SUPER_HPATCH_TSV"
+        [ -f "$_sh_tsv" ] && [ ! -L "$_sh_tsv" ] || fail_ota "super_hpatch_tsv_missing"
+
+        log "Phase A: Verifying source super slices read-only..."
+        _resolved_file="$RUN_DIR/work/resolved-super-hpatch.tsv"
+        : > "$_resolved_file"
+        _slice_count=0
+        while IFS='	' read -r _s_name _d_off _d_bytes _s_bytes _s_sha _d_sha _d_arc _s_cands; do
+            [ -n "$_s_name" ] || continue
+            is_safe_slice_name "$_s_name" || fail_ota "invalid_slice_name"
+            is_uint "$_d_off" && is_uint "$_d_bytes" && is_uint "$_s_bytes" || fail_ota "invalid_slice_bounds"
+            is_hex64 "$_s_sha" && is_hex64 "$_d_sha" || fail_ota "invalid_slice_sha256"
+            if [ "$_d_arc" != "COPY" ]; then
+                is_safe_relpath "$_d_arc" || fail_ota "invalid_hpatch_archive_path"
+            fi
+            _src_off="$(resolve_source_slice_offset "$_s_name" "$_s_bytes" "$_s_sha" "$_s_cands" "$_target_super_bytes")" || fail_ota "super_hpatch_source_mismatch:$_s_name"
+            log "  source slice $_s_name verified at offset $_src_off ($_s_bytes B)"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$_s_name" "$_d_off" "$_d_bytes" "$_s_bytes" "$_s_sha" "$_d_sha" "$_d_arc" "$_src_off" >> "$_resolved_file"
+            _slice_count=$(( _slice_count + 1 ))
+        done < "$_sh_tsv"
+        [ "$_slice_count" -gt 0 ] || fail_ota "empty_super_hpatch_tsv"
+
+        log "Phase B: Extracting super-hpatch and esp-hpatch payloads..."
+        tar -xzf "$PKG_PATH" -C "$_pkg_dir" payload/super-hpatch payload/esp-hpatch 2>>"$LOG_FILE" || \
+            tar -xzf "$PKG_PATH" -C "$_pkg_dir" payload/super-hpatch 2>>"$LOG_FILE" || fail_ota "hpatch_extract_failed"
+        tar -xzf "$PKG_PATH" -C "$_pkg_dir" payload/esp-hpatch 2>>"$LOG_FILE" || true
+
+        set --
+        while IFS='	' read -r _s_name _d_off _d_bytes _s_bytes _s_sha _d_sha _d_arc _src_off; do
+            [ -n "$_s_name" ] || continue
+            _src_tmp="$_tmp_dir/$_s_name.src.img"
+            _out_img="$_stage_dir/$_s_name.img"
+            rm -f "$_src_tmp" "$_out_img" 2>/dev/null || true
+            _eout="$(SPX_OTA_PROGRESS_LABEL="Read $_s_name" "$OTA_TOOL" extract-slice "$SUPER_DEV" "$_src_off" "$_s_bytes" "$_src_tmp" 2>>"$LOG_FILE")" || fail_ota "slice_extract_failed:$_s_name"
+            _esrc_sha="$(printf '%s\n' "$_eout" | sed -n 's/^SLICE_SHA256=//p' | head -n 1)"
+            [ "$_esrc_sha" = "$_s_sha" ] || fail_ota "slice_extract_sha_mismatch:$_s_name"
+            if [ "$_d_arc" = "COPY" ]; then
+                [ "$_esrc_sha" = "$_d_sha" ] || fail_ota "super_hpatch_copy_mismatch:$_s_name"
+                mv -f "$_src_tmp" "$_out_img" || fail_ota "slice_move_failed:$_s_name"
+            else
+                _patch_in="$_pkg_dir/$_d_arc"
+                [ -f "$_patch_in" ] && [ ! -L "$_patch_in" ] || fail_ota "super_hpatch_missing_file:$_s_name"
+                log_quiet "  hpatchz $_s_name ($_s_bytes -> $_d_bytes B)..."
+                "$HPATCHZ" -s-64m -f "$_src_tmp" "$_patch_in" "$_out_img" >>"$LOG_FILE" 2>&1 || fail_ota "super_hpatch_apply_failed:$_s_name"
+                rm -f "$_src_tmp" "$_patch_in" 2>/dev/null || true
+                _got_sha="$("$OTA_TOOL" sha256 "$_out_img" 2>>"$LOG_FILE")" || fail_ota "super_hpatch_hash_failed:$_s_name"
+                _got_sz="$(stat -c '%s' "$_out_img" 2>/dev/null || echo 0)"
+                [ "$_got_sha" = "$_d_sha" ] && [ "$_got_sz" = "$_d_bytes" ] || fail_ota "super_hpatch_verify_mismatch:$_s_name"
+            fi
+            log_quiet "  reconstructed $_s_name verified: $_d_sha"
+            set -- "$@" "$_d_off" "$_out_img"
+        done < "$_resolved_file"
+
+        log "Phase C: Writing & readback-verifying assembled super ($M_SUPER_BYTES bytes)..."
+        _aout="$("$OTA_TOOL" assemble-super "$SUPER_DEV" "$M_SUPER_BYTES" "$M_SUPER_SHA256" "$@" 2>>"$LOG_FILE")" || fail_ota "super_assemble_failed"
+        _written_sha="$(printf '%s\n' "$_aout" | sed -n 's/^SUPER_SHA256=//p' | head -n 1)"
+        _verified="$(printf '%s\n' "$_aout" | sed -n 's/^SUPER_VERIFIED=//p' | head -n 1)"
+        [ "$_verified" = "1" ] && [ "$_written_sha" = "$M_SUPER_SHA256" ] || fail_ota "super_sha256_mismatch"
+        for _img in "$_stage_dir"/*.img; do
+            [ -f "$_img" ] && rm -f "$_img" 2>/dev/null || true
+        done
+        rm -rf "$_pkg_dir/payload/super-hpatch" 2>/dev/null || true
+        log "Super partition HDiffPatch applied and readback-verified: $_written_sha"
+    else
+        extract_manifest_member_fast "$RUN_DIR/work/meta" "$M_ESP_HPATCH_TSV" || fail_ota "esp_hpatch_tsv_extract_failed"
+        step 3 5 "System partition (super) unchanged; skipping."
+        tar -xzf "$PKG_PATH" -C "$_pkg_dir" payload/esp-hpatch 2>>"$LOG_FILE" || fail_ota "esp_hpatch_extract_failed"
+    fi
+
+    step 4 5 "Reconstructing & updating EFI boot files (HDiffPatch)..."
+    _esp_tsv="$RUN_DIR/work/meta/$M_ESP_HPATCH_TSV"
+    [ -f "$_esp_tsv" ] && [ ! -L "$_esp_tsv" ] || fail_ota "esp_hpatch_tsv_missing"
+    _esp_total="$(awk 'NF>0 {c++} END {print c+0}' "$_esp_tsv")"
+    _esp_idx=0
+    while IFS='	' read -r _act _dst_rel _src_or_arc _f4 _f5 _f6 _f7 _f8; do
+        [ -n "$_act" ] || continue
+        _esp_idx=$(( _esp_idx + 1 ))
+        is_safe_relpath "$_dst_rel" || fail_ota "unsafe_manifest_dst"
+        if is_preserved_esp_path "$_dst_rel"; then
+            continue
+        fi
+        console_inline "ESP patch [${_esp_idx}/${_esp_total}] $_dst_rel"
+        case "$_act" in
+            PUT)
+                is_safe_relpath "$_src_or_arc" && is_hex64 "$_f4" || fail_ota "invalid_esp_put"
+                _got="$("$OTA_TOOL" sha256 "$_pkg_dir/$_src_or_arc" 2>>"$LOG_FILE")" || fail_ota "staged_hash_error"
+                [ "$_got" = "$_f4" ] || fail_ota "staged_sha256_mismatch"
+                _dst_out="$_esp_out/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || fail_ota "esp_stage_mkdir_failed"
+                cp "$_pkg_dir/$_src_or_arc" "$_dst_out" || fail_ota "esp_stage_copy_failed"
+                ;;
+            HPATCH)
+                is_safe_relpath "$_src_or_arc" && is_safe_relpath "$_f7" && is_hex64 "$_f6" && is_hex64 "$_f4" || fail_ota "invalid_esp_hpatch"
+                _got_s="$("$OTA_TOOL" sha256 "$ESP_DIR/$_src_or_arc" 2>>"$LOG_FILE")" || fail_ota "esp_src_hash_failed"
+                [ "$_got_s" = "$_f6" ] || fail_ota "esp_hpatch_src_mismatch:$_dst_rel"
+                _dst_out="$_esp_out/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || fail_ota "esp_stage_mkdir_failed"
+                "$HPATCHZ" -s-64m -f "$ESP_DIR/$_src_or_arc" "$_pkg_dir/$_f7" "$_dst_out" >>"$LOG_FILE" 2>&1 || fail_ota "esp_hpatch_failed:$_dst_rel"
+                _got_d="$("$OTA_TOOL" sha256 "$_dst_out" 2>>"$LOG_FILE")" || fail_ota "esp_dst_hash_failed"
+                [ "$_got_d" = "$_f4" ] || fail_ota "esp_hpatch_dst_mismatch:$_dst_rel"
+                ;;
+            HPATCH_GZ)
+                is_safe_relpath "$_src_or_arc" && is_safe_relpath "$_f7" && is_hex64 "$_f6" && is_hex64 "$_f4" || fail_ota "invalid_esp_hpatch_gz"
+                _old_raw="$_tmp_dir/old.raw"
+                _new_raw="$_tmp_dir/new.raw"
+                rm -f "$_old_raw" "$_new_raw" 2>/dev/null || true
+                gzip -dc "$ESP_DIR/$_src_or_arc" > "$_old_raw" 2>>"$LOG_FILE" || fail_ota "esp_gunzip_failed:$_dst_rel"
+                _got_sr="$("$OTA_TOOL" sha256 "$_old_raw" 2>>"$LOG_FILE")" || fail_ota "esp_src_hash_failed"
+                [ "$_got_sr" = "$_f6" ] || fail_ota "esp_hpatch_src_mismatch:$_dst_rel"
+                "$HPATCHZ" -s-64m -f "$_old_raw" "$_pkg_dir/$_f7" "$_new_raw" >>"$LOG_FILE" 2>&1 || fail_ota "esp_hpatch_failed:$_dst_rel"
+                rm -f "$_old_raw" 2>/dev/null || true
+                _got_dr="$("$OTA_TOOL" sha256 "$_new_raw" 2>>"$LOG_FILE")" || fail_ota "esp_dst_hash_failed"
+                [ "$_got_dr" = "$_f4" ] || fail_ota "esp_hpatch_dst_mismatch:$_dst_rel"
+                _dst_out="$_esp_out/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || fail_ota "esp_stage_mkdir_failed"
+                gzip -c "$_new_raw" > "$_dst_out" 2>>"$LOG_FILE" || fail_ota "esp_gzip_failed:$_dst_rel"
+                rm -f "$_new_raw" 2>/dev/null || true
+                ;;
+            COPY_ESP)
+                is_safe_relpath "$_src_or_arc" || fail_ota "invalid_esp_copy"
+                _dst_out="$_esp_out/$_dst_rel"
+                mkdir -p "${_dst_out%/*}" || fail_ota "esp_stage_mkdir_failed"
+                cp "$_esp_out/$_src_or_arc" "$_dst_out" || fail_ota "esp_stage_copy_failed"
+                ;;
+            DEL)
+                ;;
+            *)
+                fail_ota "unknown_manifest_action"
+                ;;
+        esac
+    done < "$_esp_tsv"
+    console_inline_done "ESP patch [${_esp_total}/${_esp_total}] reconstructed."
+
+    # Commit verified outputs atomically to ESP.
+    while IFS='	' read -r _act _dst_rel _src_or_arc _f4 _f5 _f6 _f7 _f8; do
+        [ -n "$_act" ] || continue
+        if is_preserved_esp_path "$_dst_rel"; then
+            continue
+        fi
+        case "$_act" in
+            PUT|HPATCH|HPATCH_GZ|COPY_ESP)
+                _dst="$ESP_DIR/$_dst_rel"
+                mkdir -p "${_dst%/*}" || fail_ota "esp_mkdir_failed"
+                _tmp="$_dst.spxtmp"
+                rm -f "$_tmp" 2>/dev/null || true
+                cp "$_esp_out/$_dst_rel" "$_tmp" || fail_ota "esp_copy_failed"
+                sync 2>/dev/null || true
+                if [ "$_act" = "HPATCH_GZ" ]; then
+                    _got="$(gzip -dc "$_tmp" 2>>"$LOG_FILE" | "$OTA_TOOL" sha256 - 2>>"$LOG_FILE" || true)"
+                    [ "$_got" = "$_f4" ] || { rm -f "$_tmp"; fail_ota "esp_sha256_mismatch"; }
+                elif [ "$_act" = "COPY_ESP" ]; then
+                    _expected_c="$("$OTA_TOOL" sha256 "$_esp_out/$_dst_rel" 2>>"$LOG_FILE")" || fail_ota "esp_verify_failed"
+                    _got="$("$OTA_TOOL" sha256 "$_tmp" 2>>"$LOG_FILE")" || fail_ota "esp_verify_failed"
+                    [ "$_got" = "$_expected_c" ] || { rm -f "$_tmp"; fail_ota "esp_sha256_mismatch"; }
+                else
+                    _got="$("$OTA_TOOL" sha256 "$_tmp" 2>>"$LOG_FILE")" || fail_ota "esp_verify_failed"
+                    [ "$_got" = "$_f4" ] || { rm -f "$_tmp"; fail_ota "esp_sha256_mismatch"; }
+                fi
+                mv -f "$_tmp" "$_dst" || { rm -f "$_tmp"; fail_ota "esp_rename_failed"; }
+                sync 2>/dev/null || true
+                ;;
+            DEL)
+                rm -f "$ESP_DIR/$_dst_rel" 2>/dev/null || true
+                ;;
+        esac
+    done < "$_esp_tsv"
+
+    ensure_grub_boots_sq2nat "$ESP_DIR" "$_esp_out/EFI/BOOT/grub.cfg"
+    rm -rf "$_stage_dir" 2>/dev/null || true
+    sync 2>/dev/null || true
+    log_quiet "HDiffPatch OTA applied cleanly."
+}
+
 case "$PACKAGE_KIND" in
     manifest)
         apply_manifest_package
+        ;;
+    hpatch-delta)
+        apply_hpatch_delta_package
         ;;
     full-img|full-img-gz)
         apply_full_image_package

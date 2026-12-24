@@ -1404,6 +1404,7 @@ static int hash_fd_region(int fd, uint64_t offset, uint64_t length, uint8_t *buf
 static int cmd_capabilities(void) {
     puts("sha256");
     puts("slice-sha256");
+    puts("extract-slice");
     puts("detect");
     puts("inspect-gpt");
     puts("inspect-super-used");
@@ -1414,6 +1415,104 @@ static int cmd_capabilities(void) {
     puts("write-gpt-5part");
     puts("copy-verify");
     puts("console-progress");
+    return 0;
+}
+
+static int cmd_extract_slice(int argc, char **argv) {
+    if (argc != 6) {
+        fprintf(stderr, "usage: spx-ota-tool extract-slice <src_path> <offset> <length> <dst_path>\n");
+        return 2;
+    }
+    const char *src_path = argv[2];
+    const char *dst_path = argv[5];
+    uint64_t offset = 0, length = 0;
+    if (parse_u64(argv[3], &offset) != 0 || parse_u64(argv[4], &length) != 0 || length == 0) {
+        fprintf(stderr, "invalid offset or length\n");
+        return 2;
+    }
+    if (offset > UINT64_MAX - length) {
+        fprintf(stderr, "offset + length overflow\n");
+        return 2;
+    }
+    int src_fd = open(src_path, O_RDONLY | O_CLOEXEC);
+    if (src_fd < 0) {
+        fprintf(stderr, "open %s: %s\n", src_path, strerror(errno));
+        return 1;
+    }
+    struct stat st;
+    uint64_t max_bytes = 0;
+    if (fstat(src_fd, &st) == 0) {
+        if (S_ISBLK(st.st_mode)) {
+            if (ioctl(src_fd, BLKGETSIZE64, &max_bytes) != 0) max_bytes = 0;
+        } else if (S_ISREG(st.st_mode)) {
+            max_bytes = (uint64_t)st.st_size;
+        }
+    }
+    if (max_bytes > 0 && offset + length > max_bytes) {
+        fprintf(stderr, "slice out of bounds: %" PRIu64 "+%" PRIu64 " > %" PRIu64 "\n",
+                offset, length, max_bytes);
+        close(src_fd);
+        return 1;
+    }
+    int dst_fd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (dst_fd < 0) {
+        fprintf(stderr, "open %s: %s\n", dst_path, strerror(errno));
+        close(src_fd);
+        return 1;
+    }
+    uint8_t *buf = malloc(IO_CHUNK);
+    if (!buf) {
+        close(src_fd);
+        close(dst_fd);
+        (void)unlink(dst_path);
+        return 1;
+    }
+    console_progress prog;
+    const char *lbl = getenv("SPX_OTA_PROGRESS_LABEL");
+    if (lbl && *lbl) {
+        console_progress_init(&prog, lbl, length, 0);
+    } else {
+        console_progress_init(&prog, "Extracting slice", length, DEFAULT_HASH_PROGRESS_MIN_BYTES);
+    }
+    console_progress_draw(&prog, 0, NULL, true);
+
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    uint64_t done = 0;
+    int rc = 0;
+    while (done < length) {
+        size_t want = (length - done) > IO_CHUNK ? IO_CHUNK : (size_t)(length - done);
+        if (pread_exact(src_fd, buf, want, offset + done) != 0) {
+            fprintf(stderr, "short read extracting %s at %" PRIu64 "+%" PRIu64 "\n",
+                    src_path, offset, length);
+            rc = 1;
+            break;
+        }
+        if (write_all(dst_fd, buf, want) != 0) {
+            fprintf(stderr, "write %s failed: %s\n", dst_path, strerror(errno));
+            rc = 1;
+            break;
+        }
+        sha256_update(&ctx, buf, want);
+        done += want;
+        console_progress_draw(&prog, done, NULL, false);
+    }
+    if (rc == 0 && fsync(dst_fd) != 0) {
+        fprintf(stderr, "fsync %s: %s\n", dst_path, strerror(errno));
+        rc = 1;
+    }
+    console_progress_finish(&prog, done, rc == 0 ? "done" : "FAILED");
+    free(buf);
+    close(src_fd);
+    if (close(dst_fd) != 0) rc = 1;
+    if (rc != 0) {
+        (void)unlink(dst_path);
+        return 1;
+    }
+    char hex[65];
+    sha256_final_hex(&ctx, hex);
+    printf("SLICE_SHA256=%s\n", hex);
+    printf("SLICE_BYTES=%" PRIu64 "\n", length);
     return 0;
 }
 
@@ -1916,7 +2015,7 @@ static int cmd_assemble_super(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: spx-ota-tool <capabilities|sha256|slice-sha256|detect|inspect-gpt|inspect-super-used|extract-stream|apply-delta|assemble-super|write-gpt-5part|copy-verify> ...\n");
+        fprintf(stderr, "usage: spx-ota-tool <capabilities|sha256|slice-sha256|extract-slice|detect|inspect-gpt|inspect-super-used|extract-stream|apply-delta|assemble-super|write-gpt-5part|copy-verify> ...\n");
         return 2;
     }
     if (strcmp(argv[1], "capabilities") == 0 && argc == 2) {
@@ -1927,6 +2026,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "slice-sha256") == 0) {
         return cmd_slice_sha256(argc, argv);
+    }
+    if (strcmp(argv[1], "extract-slice") == 0) {
+        return cmd_extract_slice(argc, argv);
     }
     if (strcmp(argv[1], "detect") == 0 && argc == 3) {
         return cmd_detect(argv[2]);

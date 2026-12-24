@@ -989,7 +989,7 @@ public final class Strings {
     }
 
     public String otaHomeSubtitle() {
-        return t("本地升级包更新", "Local package updates");
+        return t("在线差分与本地升级", "Online delta & local updates");
     }
 
     public String otaHeroSubtitle() {
@@ -1044,6 +1044,12 @@ public final class Strings {
     }
 
     public String otaPackageBadge(String kind, boolean superIncluded, String espMode) {
+        if ("hpatch-delta".equals(kind)) {
+            if (superIncluded) {
+                return t("HDiffPatch 差分包（ESP + super）", "HDiffPatch delta (ESP + super)");
+            }
+            return t("HDiffPatch 极简差分包（仅 ESP）", "HDiffPatch delta (ESP only)");
+        }
         if ("manifest".equals(kind)) {
             if (superIncluded) {
                 return t("完整描述包（含 super）", "Full manifest (includes super)");
@@ -1215,6 +1221,10 @@ public final class Strings {
         String base;
         if ("copying".equals(stage)) {
             base = t("正在读取升级包到暂存区…", "Staging update package…");
+        } else if ("downloading".equals(stage)) {
+            base = t("正在下载差分更新包…", "Downloading delta update…");
+        } else if ("patching".equals(stage)) {
+            base = t("正在应用 HDiffPatch 差分还原…", "Applying HDiffPatch delta…");
         } else if ("hashing".equals(stage)) {
             base = t("正在计算并校验 SHA-256…", "Computing SHA-256 digest…");
         } else if ("inspecting".equals(stage)) {
@@ -1256,6 +1266,22 @@ public final class Strings {
             return t("当前系统不支持 super-delta 增量更新，请使用全量 OTA 包 (ota-full)",
                     "Current system does not support super-delta updates; use a full OTA package (ota-full)");
         }
+        if ("unsupported_hpatch_runtime".equals(code)) {
+            return t("当前系统内核/initramfs 暂未集成 hpatchz，请先使用兼容过渡包升级一次",
+                    "Current runtime lacks hpatchz; upgrade once using a compatible bootstrap package");
+        }
+        if ("download_cancelled".equals(code)) {
+            return t("已取消下载", "Download cancelled");
+        }
+        if ("download_sha256_mismatch".equals(code)) {
+            return t("下载文件校验失败，请重试", "Downloaded file SHA-256 mismatch; please retry");
+        }
+        if ("download_incomplete".equals(code)) {
+            return t("下载未完成，支持断点续传重试", "Download incomplete; retry to resume");
+        }
+        if (code != null && code.startsWith("http_")) {
+            return t("网络请求失败（" + code + "），可尝试切换镜像加速", "Network error (" + code + "); try toggling mirror");
+        }
         if ("online_apply_failed".equals(code)) {
             return t("写入 ESP 失败", "Failed to apply ESP payload");
         }
@@ -1263,6 +1289,85 @@ public final class Strings {
             return t("OTA 服务超时", "OTA service timeout");
         }
         return t("更新失败：" + code, "Update failed: " + code);
+    }
+
+    // ---- Online Delta OTA ----
+
+    public String otaOnlineSection() {
+        return t("在线差分更新", "Online delta update");
+    }
+
+    public String otaOnlineTitle() {
+        return t("检查在线更新", "Check for online updates");
+    }
+
+    public String otaOnlineHint() {
+        return t("从 GitHub 获取差分计算表，仅下载变更数据", "Fetch delta catalog from GitHub and download only changes");
+    }
+
+    public String otaOnlineCheckButton() {
+        return t("检查更新", "Check updates");
+    }
+
+    public String otaOnlineMirrorToggle(boolean enabled) {
+        return enabled
+                ? t("镜像加速：开", "Mirror: On")
+                : t("镜像加速：关", "Mirror: Off");
+    }
+
+    public String otaOnlineUpToDate(String ver) {
+        return t("已是最新版本（" + ver + "）", "You are up to date (" + ver + ")");
+    }
+
+    public String otaOnlineAvailableTitle(String targetVer) {
+        return t("发现新版本：" + targetVer, "Update available: " + targetVer);
+    }
+
+    public String otaOnlineSavings(long deltaBytes, long fullBytes) {
+        if (fullBytes > deltaBytes && fullBytes > 0) {
+            int pct = (int) Math.round((1.0 - ((double) deltaBytes / (double) fullBytes)) * 100.0);
+            return t("下载体积 " + fmtBytes(deltaBytes) + "（较原包 " + fmtBytes(fullBytes) + " 节省 " + pct + "%）",
+                    "Download " + fmtBytes(deltaBytes) + " (" + pct + "% smaller than " + fmtBytes(fullBytes) + ")");
+        }
+        return t("下载体积 " + fmtBytes(deltaBytes), "Download size " + fmtBytes(deltaBytes));
+    }
+
+    public String otaOnlineLegacyNote() {
+        return t("当前运行旧版 initramfs（未内置 hpatchz），本次将自动下载兼容过渡包；完成后后续版本均可使用极简差分更新。",
+                "Legacy initramfs detected (no hpatchz); using a compatible bootstrap package once. Future updates will use compact HDiffPatch deltas.");
+    }
+
+    public String otaOnlineDownloadButton() {
+        return t("下载并校验", "Download & verify");
+    }
+
+    public String otaOnlineCancelDownloadButton() {
+        return t("取消下载", "Cancel download");
+    }
+
+    public String otaOnlineFullManualNote(String archiveName, String pageUrl) {
+        return t("未匹配到自动差分包，请前往 GitHub Release 下载完整包：" + archiveName + "\n" + pageUrl,
+                "No automatic delta matched. Download full package from GitHub Release: " + archiveName + "\n" + pageUrl);
+    }
+
+    public String otaOnlineNoMatch() {
+        return t("未找到匹配当前版本的在线更新包，请使用本地升级包。",
+                "No matching online package found for this build; use a local update package.");
+    }
+
+    public String otaOnlineModeBadge(String kind, String superMode) {
+        if ("hpatch-delta".equals(kind)) {
+            return "hpatch".equals(superMode)
+                    ? t("HDiffPatch 差分 (ESP+super)", "HDiffPatch (ESP+super)")
+                    : t("HDiffPatch 极简差分 (ESP)", "HDiffPatch (ESP)");
+        }
+        if ("super-delta".equals(kind)) {
+            return t("Super-Delta 增量包", "Super-Delta package");
+        }
+        if ("esp".equals(kind)) {
+            return t("ESP 精简更新包", "ESP update package");
+        }
+        return kind;
     }
 
     // ---- Hall Lid Switch & OV7251 IR Face Unlock ----

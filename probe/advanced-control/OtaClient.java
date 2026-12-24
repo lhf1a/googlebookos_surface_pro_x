@@ -20,6 +20,8 @@ import java.util.UUID;
 final class OtaClient {
     static final class OtaState {
         boolean bridgeReady;
+        int bridgeVersion;
+        String capabilities = "";
         String currentVersion = "";
         String currentCommit = "";
         String currentKernel = "";
@@ -39,6 +41,18 @@ final class OtaClient {
         String lastKind = "";
         boolean lastWipeData;
         String lastError = "";
+
+        boolean hasCapability(String cap) {
+            if (cap == null || cap.isEmpty() || capabilities == null || capabilities.isEmpty()) {
+                return false;
+            }
+            for (String item : capabilities.split(",")) {
+                if (cap.equals(item.trim())) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     static final class PackageInfo {
@@ -169,12 +183,27 @@ final class OtaClient {
         if (listener != null) {
             listener.onProgress("hashing", 10, displayName);
         }
+        return inspectAlreadyStaged(displayName, listener);
+    }
+
+    File getBridgeDir() {
+        return bridgeDir;
+    }
+
+    File getStagedUploadFile() {
+        return new File(bridgeDir, OtaPolicy.STAGED_UPLOAD_NAME);
+    }
+
+    PackageInfo inspectAlreadyStaged(String displayName, ProgressListener listener) throws Exception {
+        if (listener != null) {
+            listener.onProgress("hashing", 10, displayName);
+        }
         String payload = sendRequest(
                 OtaPolicy.inspectRequest(newNonce(), OtaPolicy.STAGED_UPLOAD_NAME),
                 600000L,
                 listener);
         PackageInfo info = parsePackageInfo(payload);
-        info.displayName = displayName;
+        info.displayName = displayName != null && !displayName.isEmpty() ? displayName : OtaPolicy.STAGED_UPLOAD_NAME;
         return info;
     }
 
@@ -271,9 +300,12 @@ final class OtaClient {
 
     private static void parseStateInto(String raw, OtaState state) {
         Map<String, String> map = OtaPolicy.parseKeyValues(raw);
-        if ("1".equals(map.get("ota_bridge_version"))) {
+        int bv = OtaPolicy.parseIntOrZero(map.get("ota_bridge_version"));
+        if (bv >= 1) {
             state.bridgeReady = true;
+            state.bridgeVersion = bv;
         }
+        state.capabilities = map.getOrDefault("ota_capabilities", "");
         state.currentVersion = map.getOrDefault("current_version", "");
         state.currentCommit = map.getOrDefault("current_commit", "");
         state.currentKernel = map.getOrDefault("current_kernel", "");

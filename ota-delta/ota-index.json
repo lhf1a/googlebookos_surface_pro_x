@@ -1,0 +1,587 @@
+{
+  "schema": 1,
+  "repo": "lhf1a/googlebookos_surface_pro_x",
+  "delta_release_tag": "ota-delta-store",
+  "index_url": "https://raw.githubusercontent.com/lhf1a/googlebookos_surface_pro_x/main/ota-delta/ota-index.json",
+  "generated_at": "2026-12-24T07:26:19Z",
+  "workstation": "AMD Ryzen Threadripper PRO 7975WX 32-Cores (64 threads)",
+  "delta_engine": "HDiffPatch v5.1.3 (zstd-19-24, streaming hpatchz -s-64m)",
+  "latest_version": "v1.1.1",
+  "latest_changelog_zh": "4 KiB 紧缩打包修复 3460 MiB 盘升级、SQ1 型号显示修复、触控 RT 管线优化与 OTA 预检加固",
+  "latest_changelog_en": "4 KiB super packing for 3460 MiB upgrades, SQ1 SoC label fix, touch RT perf & OTA preflight",
+  "mirrors": [
+    "https://gh-proxy.com/"
+  ],
+  "versions": [
+    {
+      "version": "v1.0.0",
+      "commit": "2e6aaf6",
+      "release_date": "2026-11-27",
+      "mica_base": "286.R2",
+      "mica_build": "16833189",
+      "super_align": 1048576,
+      "super_bytes": 3628072960,
+      "super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1082404864,
+          "sha256": "753dbf864f167efa45d7f2ab3bc2ac55ffe3223771bafb5272542e0f1da49ac3"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084227584,
+          "bytes": 363565056,
+          "sha256": "591993230d53a7e809f5a9bf1298e84a7ef22efb82d1d2ab5cd5d47593fd4598"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1448083456,
+          "bytes": 1970012160,
+          "sha256": "a1fe666b84a0b7331b4694c7a049ca15abed60df31ece3873b6fda5c44f9810f"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3418357760,
+          "bytes": 182898688,
+          "sha256": "d066dc3ac5d392184dc707c72a96f9470b081ae63330ce4c7008909226939d5f"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3601858560,
+          "bytes": 8482816,
+          "sha256": "820de76c9c8eb76730d6284173dfcf19900c6fe7c9c7f9b633bb71f920ed6f8e"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3611295744,
+          "bytes": 16744448,
+          "sha256": "4f797201c8e6f1800ea4a8856675f105dee04746bdafcb8c62ac844b97b3edcf"
+        }
+      ],
+      "esp_file_count": 29,
+      "esp_archive_bytes": 324538422,
+      "esp_archive_sha256": "80c32c7b61115c1bfeef32ae4683bde493e093fc960754cc0279fdefdc14d40d",
+      "changelog_zh": "首个正式版，Android 17 (286.R2) + Linux 6.18.60",
+      "changelog_en": "Initial stable release, Android 17 (286.R2) + Linux 6.18.60",
+      "min_ota_runtime": "v1.0.0"
+    },
+    {
+      "version": "v1.0.1",
+      "commit": "107b41e",
+      "release_date": "2026-12-03",
+      "mica_base": "286.R2",
+      "mica_build": "16833189",
+      "super_align": 1048576,
+      "super_bytes": 3628072960,
+      "super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1082404864,
+          "sha256": "753dbf864f167efa45d7f2ab3bc2ac55ffe3223771bafb5272542e0f1da49ac3"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084227584,
+          "bytes": 363565056,
+          "sha256": "591993230d53a7e809f5a9bf1298e84a7ef22efb82d1d2ab5cd5d47593fd4598"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1448083456,
+          "bytes": 1970012160,
+          "sha256": "a1fe666b84a0b7331b4694c7a049ca15abed60df31ece3873b6fda5c44f9810f"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3418357760,
+          "bytes": 182898688,
+          "sha256": "d066dc3ac5d392184dc707c72a96f9470b081ae63330ce4c7008909226939d5f"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3601858560,
+          "bytes": 8482816,
+          "sha256": "820de76c9c8eb76730d6284173dfcf19900c6fe7c9c7f9b633bb71f920ed6f8e"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3611295744,
+          "bytes": 16744448,
+          "sha256": "4f797201c8e6f1800ea4a8856675f105dee04746bdafcb8c62ac844b97b3edcf"
+        }
+      ],
+      "esp_file_count": 29,
+      "esp_archive_bytes": 324608138,
+      "esp_archive_sha256": "7ddf2021678fd730636f763db9100bada9307de96bb4406294fec56eab39ccf9",
+      "changelog_zh": "修复与稳定性更新（沿用 286.R2 底包）",
+      "changelog_en": "Fixes and stability updates (same 286.R2 base)",
+      "min_ota_runtime": "v1.0.0"
+    },
+    {
+      "version": "v1.0.2",
+      "commit": "f1f7a0c",
+      "release_date": "2026-12-10",
+      "mica_base": "286.R2",
+      "mica_build": "16833189",
+      "super_align": 1048576,
+      "super_bytes": 3628072960,
+      "super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1082404864,
+          "sha256": "753dbf864f167efa45d7f2ab3bc2ac55ffe3223771bafb5272542e0f1da49ac3"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084227584,
+          "bytes": 363565056,
+          "sha256": "591993230d53a7e809f5a9bf1298e84a7ef22efb82d1d2ab5cd5d47593fd4598"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1448083456,
+          "bytes": 1970012160,
+          "sha256": "a1fe666b84a0b7331b4694c7a049ca15abed60df31ece3873b6fda5c44f9810f"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3418357760,
+          "bytes": 182898688,
+          "sha256": "d066dc3ac5d392184dc707c72a96f9470b081ae63330ce4c7008909226939d5f"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3601858560,
+          "bytes": 8482816,
+          "sha256": "820de76c9c8eb76730d6284173dfcf19900c6fe7c9c7f9b633bb71f920ed6f8e"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3611295744,
+          "bytes": 16744448,
+          "sha256": "4f797201c8e6f1800ea4a8856675f105dee04746bdafcb8c62ac844b97b3edcf"
+        }
+      ],
+      "esp_file_count": 29,
+      "esp_archive_bytes": 325108500,
+      "esp_archive_sha256": "25582e871847bd44f47028ea8e6ebdf0989b0e99be3d71d0cb92f58b9a41c488",
+      "changelog_zh": "稳定性与驱动优化（沿用 286.R2 底包）",
+      "changelog_en": "Stability and driver improvements (same 286.R2 base)",
+      "min_ota_runtime": "v1.0.0"
+    },
+    {
+      "version": "v1.0.5",
+      "commit": "7cc9bb6",
+      "release_date": "2026-12-16",
+      "mica_base": "286.R2",
+      "mica_build": "16833189",
+      "super_align": 1048576,
+      "super_bytes": 3628072960,
+      "super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1082404864,
+          "sha256": "753dbf864f167efa45d7f2ab3bc2ac55ffe3223771bafb5272542e0f1da49ac3"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084227584,
+          "bytes": 363565056,
+          "sha256": "591993230d53a7e809f5a9bf1298e84a7ef22efb82d1d2ab5cd5d47593fd4598"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1448083456,
+          "bytes": 1970012160,
+          "sha256": "a1fe666b84a0b7331b4694c7a049ca15abed60df31ece3873b6fda5c44f9810f"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3418357760,
+          "bytes": 182898688,
+          "sha256": "d066dc3ac5d392184dc707c72a96f9470b081ae63330ce4c7008909226939d5f"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3601858560,
+          "bytes": 8482816,
+          "sha256": "820de76c9c8eb76730d6284173dfcf19900c6fe7c9c7f9b633bb71f920ed6f8e"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3611295744,
+          "bytes": 16744448,
+          "sha256": "4f797201c8e6f1800ea4a8856675f105dee04746bdafcb8c62ac844b97b3edcf"
+        }
+      ],
+      "esp_file_count": 30,
+      "esp_archive_bytes": 345782716,
+      "esp_archive_sha256": "f0c17d06c7e95e44fe0661b8d8f1b24923606c176b5ca8443c73d37d5c4bbdf5",
+      "changelog_zh": "集成三层安全加固、原生 eSIM 管理、GNSS 与前后摄切换修复",
+      "changelog_en": "3-layer hardening, native eSIM LPA, GNSS ordering and camera switching fixes",
+      "min_ota_runtime": "v1.0.0"
+    },
+    {
+      "version": "v1.1.0",
+      "commit": "e2661c4",
+      "release_date": "2026-12-22",
+      "mica_base": "301.R2",
+      "mica_build": "17068098",
+      "super_align": 1048576,
+      "super_bytes": 3630170112,
+      "super_sha256": "9f0fa13e946d262b012d35709404115a1338170e1699b2f9c520fcc2cc3c9583",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1083052032,
+          "sha256": "45bb2b5c2ead589fac07138f92d8701d7ba5ed8698bd820f67134df36e195227"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084227584,
+          "bytes": 361148416,
+          "sha256": "7b764c85087691d6276910aeb65052bdf169cba8663cbc5834f5329a2c27d562"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1445986304,
+          "bytes": 1974071296,
+          "sha256": "a1efeea0e28c44385f43c41c614198f7ffbb0a33032adf52b493eec91374d7de"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3420454912,
+          "bytes": 182935552,
+          "sha256": "40088b91986f6cb2774113d2fadd32dfbf0e282ece368be18483b541624ab486"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3603955712,
+          "bytes": 8482816,
+          "sha256": "916b4b11972e5e881dc60ce64739d3267b8e85ea151a37ce61c06d92ee84b18d"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3613392896,
+          "bytes": 16744448,
+          "sha256": "bd771b15e54392620ea711d72b2c939a26f7927333c33076b4f840d625c788fd"
+        }
+      ],
+      "esp_file_count": 30,
+      "esp_archive_bytes": 345864380,
+      "esp_archive_sha256": "c40c2fe33c81a9e2c65a138b37401130791af6420f205f62a96f1160c47af33e",
+      "changelog_zh": "底包升级至 301.R2 (安全补丁 2026-12-01)、默认 QCOM Vulkan、SQ2 性能与传感器修复",
+      "changelog_en": "Base updated to 301.R2 (2026-12-01 patch), QCOM Vulkan default, SQ2 perf & sensors fix",
+      "min_ota_runtime": "v1.0.0"
+    },
+    {
+      "version": "v1.1.1",
+      "commit": "899467c",
+      "release_date": "2026-12-24",
+      "mica_base": "301.R2",
+      "mica_build": "17068098",
+      "super_align": 4096,
+      "super_bytes": 3628072960,
+      "super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_slices": [
+        {
+          "slice": "system_a",
+          "offset": 1048576,
+          "bytes": 1083052032,
+          "sha256": "45bb2b5c2ead589fac07138f92d8701d7ba5ed8698bd820f67134df36e195227"
+        },
+        {
+          "slice": "vendor_a",
+          "offset": 1084100608,
+          "bytes": 361148416,
+          "sha256": "7b764c85087691d6276910aeb65052bdf169cba8663cbc5834f5329a2c27d562"
+        },
+        {
+          "slice": "product_a",
+          "offset": 1445249024,
+          "bytes": 1974071296,
+          "sha256": "a1efeea0e28c44385f43c41c614198f7ffbb0a33032adf52b493eec91374d7de"
+        },
+        {
+          "slice": "system_ext_a",
+          "offset": 3419320320,
+          "bytes": 182935552,
+          "sha256": "40088b91986f6cb2774113d2fadd32dfbf0e282ece368be18483b541624ab486"
+        },
+        {
+          "slice": "system_dlkm_a",
+          "offset": 3602255872,
+          "bytes": 8482816,
+          "sha256": "916b4b11972e5e881dc60ce64739d3267b8e85ea151a37ce61c06d92ee84b18d"
+        },
+        {
+          "slice": "vendor_dlkm_a",
+          "offset": 3610738688,
+          "bytes": 16744448,
+          "sha256": "bd771b15e54392620ea711d72b2c939a26f7927333c33076b4f840d625c788fd"
+        }
+      ],
+      "esp_file_count": 30,
+      "esp_archive_bytes": 327926214,
+      "esp_archive_sha256": "28e5b4e1c3e7d29efb99143c433c40f969448c6c799b6035ca4c9aef7696bf55",
+      "changelog_zh": "4 KiB 紧缩打包修复 3460 MiB 盘升级、SQ1 型号显示修复、触控 RT 管线优化与 OTA 预检加固",
+      "changelog_en": "4 KiB super packing for 3460 MiB upgrades, SQ1 SoC label fix, touch RT perf & OTA preflight",
+      "min_ota_runtime": "v1.0.0"
+    }
+  ],
+  "hpatch_deltas": [
+    {
+      "from_version": "v1.0.0",
+      "to_version": "v1.0.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_mode": "none",
+      "super_included": false,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 4769038,
+      "super_payload_bytes": 0,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.0-to-v1.0.1.tar.gz",
+      "archive_bytes": 4772432,
+      "archive_sha256": "7e262c0898a48cc87622e041f3d52296063b6672f8dc469c47b1939b70de0772",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.0-to-v1.0.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 8,
+      "super_slice_count": 0
+    },
+    {
+      "from_version": "v1.0.1",
+      "to_version": "v1.0.2",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_mode": "none",
+      "super_included": false,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 4659113,
+      "super_payload_bytes": 0,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.1-to-v1.0.2.tar.gz",
+      "archive_bytes": 4662557,
+      "archive_sha256": "ea271bca04cb24aa132bd501d9eb7597382bd081eea4a51022c1a14e3af59921",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.1-to-v1.0.2.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 8,
+      "super_slice_count": 0
+    },
+    {
+      "from_version": "v1.0.2",
+      "to_version": "v1.0.5",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "super_mode": "none",
+      "super_included": false,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 26191378,
+      "super_payload_bytes": 0,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.2-to-v1.0.5.tar.gz",
+      "archive_bytes": 22573278,
+      "archive_sha256": "8ed2454a924a5e1ab8d679af9d7ca43e889560b963dc245193b1c0ab4b94dcbf",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.2-to-v1.0.5.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 7,
+      "super_slice_count": 0
+    },
+    {
+      "from_version": "v1.0.5",
+      "to_version": "v1.1.0",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "9f0fa13e946d262b012d35709404115a1338170e1699b2f9c520fcc2cc3c9583",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3630170112,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 11918035,
+      "super_payload_bytes": 148679966,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.5-to-v1.1.0.tar.gz",
+      "archive_bytes": 160605013,
+      "archive_sha256": "7715bf8adf6e75084cc9309f162c3ac7305543322426a5e4ea5196d3fda4525c",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.5-to-v1.1.0.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 4,
+      "super_slice_count": 6
+    },
+    {
+      "from_version": "v1.1.0",
+      "to_version": "v1.1.1",
+      "from_super_sha256": "9f0fa13e946d262b012d35709404115a1338170e1699b2f9c520fcc2cc3c9583",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 5382791,
+      "super_payload_bytes": 0,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.1.0-to-v1.1.1.tar.gz",
+      "archive_bytes": 5387305,
+      "archive_sha256": "c4c0ffc26509b8c1cc151cf176ac5d181f5ce522ff1b99d3c5e14c5ba57e9797",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.1.0-to-v1.1.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 8,
+      "super_slice_count": 6
+    },
+    {
+      "from_version": "v1.0.0",
+      "to_version": "v1.1.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 17294862,
+      "super_payload_bytes": 148679966,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.0-to-v1.1.1.tar.gz",
+      "archive_bytes": 162438680,
+      "archive_sha256": "a5ab94a4141c956977e74a40c6989a9118a283f628231205ac86f9d82eb24f28",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.0-to-v1.1.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 11,
+      "super_slice_count": 6
+    },
+    {
+      "from_version": "v1.0.1",
+      "to_version": "v1.1.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 17360771,
+      "super_payload_bytes": 148679966,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.1-to-v1.1.1.tar.gz",
+      "archive_bytes": 162504763,
+      "archive_sha256": "54716fd63726de9db8ee322c37dc8969755bbb6edac27ec34121cecba0be5d87",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.1-to-v1.1.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 11,
+      "super_slice_count": 6
+    },
+    {
+      "from_version": "v1.0.2",
+      "to_version": "v1.1.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 17272141,
+      "super_payload_bytes": 148679966,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.2-to-v1.1.1.tar.gz",
+      "archive_bytes": 162410734,
+      "archive_sha256": "9c13ccfea665285f95d95e85d43e053a2136e77cb8b2cbf6f072897dbaf4f646",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.2-to-v1.1.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 11,
+      "super_slice_count": 6
+    },
+    {
+      "from_version": "v1.0.5",
+      "to_version": "v1.1.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "super_mode": "hpatch",
+      "super_included": true,
+      "super_bytes": 3628072960,
+      "esp_mode": "hpatch",
+      "esp_payload_bytes": 11423230,
+      "super_payload_bytes": 148679966,
+      "archive_name": "surface-pro-x-6.18-hybrid-hpatch-v1.0.5-to-v1.1.1.tar.gz",
+      "archive_bytes": 160111462,
+      "archive_sha256": "cced6f8d8e1d3784f134459af29ee5baef58c7d0614b5a0b6c481b577609c3b6",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-hpatch-v1.0.5-to-v1.1.1.tar.gz",
+      "min_bridge_version": 2,
+      "required_capability": "hpatchz",
+      "esp_entry_count": 8,
+      "super_slice_count": 6
+    }
+  ],
+  "legacy_bootstrap_packages": [
+    {
+      "from_versions": [
+        "v1.0.0",
+        "v1.0.1",
+        "v1.0.2",
+        "v1.0.5"
+      ],
+      "to_version": "v1.1.1",
+      "from_super_sha256": "8566a3312a5493a9ffab0ecbb94d0e4078bfffcf0b56f2f391020ce6baccc8df",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "package_type": "super-delta",
+      "archive_name": "surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.1.tar.gz",
+      "archive_bytes": 686158544,
+      "archive_sha256": "81ef9b463ada92367f8b3fe3831ed0b853b94ca147be0148a52f92c174ddc7c4",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/v1.1.1/surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.1.tar.gz",
+      "min_bridge_version": 1
+    },
+    {
+      "from_versions": [
+        "v1.1.0"
+      ],
+      "to_version": "v1.1.1",
+      "from_super_sha256": "9f0fa13e946d262b012d35709404115a1338170e1699b2f9c520fcc2cc3c9583",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "package_type": "super-delta",
+      "archive_name": "surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.0-to-v1.1.1.tar.gz",
+      "archive_bytes": 327927811,
+      "archive_sha256": "68d0ae784e046408ad4a78c982c7a7bad162b2f9e19448bada4dee52e89efe1c",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/surface-pro-x-6.18-hybrid-ota-super-delta-v1.1.0-to-v1.1.1.tar.gz",
+      "min_bridge_version": 1
+    },
+    {
+      "from_versions": [
+        "v1.1.1"
+      ],
+      "to_version": "v1.1.1",
+      "from_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "to_super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33",
+      "package_type": "esp",
+      "archive_name": "surface-pro-x-6.18-hybrid-ota-esp-v1.1.1.tar.gz",
+      "archive_bytes": 327926214,
+      "archive_sha256": "28e5b4e1c3e7d29efb99143c433c40f969448c6c799b6035ca4c9aef7696bf55",
+      "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/v1.1.1/surface-pro-x-6.18-hybrid-ota-esp-v1.1.1.tar.gz",
+      "min_bridge_version": 1
+    }
+  ],
+  "full_releases": [
+    {
+      "version": "v1.1.1",
+      "archive_name": "surface-pro-x-6.18-hybrid-ota-full-v1.1.1.tar.gz",
+      "release_page": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/v1.1.1",
+      "super_sha256": "d0e1aba815ef1b7c3ae3d804af5ebac750282a910f6d80f177b47edc51131f33"
+    }
+  ],
+  "updater_apk": {
+    "package": "org.surface.advancedcontrol",
+    "version_name": "2.9",
+    "version_code": 11,
+    "file_name": "SurfaceAdvancedControl-v2.9.apk",
+    "bytes": 144012,
+    "sha256": "e30630e30796b0cf1d1be51f896dc024fef60f8fc5598823bac2bf13ceab0d3e",
+    "download_url": "https://github.com/lhf1a/googlebookos_surface_pro_x/releases/download/ota-delta-store/SurfaceAdvancedControl-v2.9.apk"
+  }
+}
