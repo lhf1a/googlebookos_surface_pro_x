@@ -20,7 +20,7 @@
   <p>
     <img src="https://img.shields.io/badge/Target-Surface_Pro_X_SQ1%2FSQ2-0078D4?style=flat-square" alt="Target: Surface Pro X SQ1/SQ2" />
     <img src="https://img.shields.io/badge/Arch-ARM64-blueviolet?style=flat-square" alt="Arch: ARM64" />
-    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_16833189_(286.R2)-3DDC84?style=flat-square" alt="Baseline: Android 17 mica 16833189 (286.R2)" />
+    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_17068098_(301.R2)-3DDC84?style=flat-square" alt="Baseline: Android 17 mica 17068098 (301.R2)" />
     <img src="https://img.shields.io/badge/Kernel-Linux_6.18.60-FCC624?style=flat-square" alt="Kernel: Linux 6.18.60" />
     <img src="https://img.shields.io/badge/Graphics-Hybrid_Mesa_%2B_QTI-orange?style=flat-square" alt="Graphics: Hybrid Mesa + QTI" />
     <img src="https://img.shields.io/badge/License-MIT_%2F_Multi--SPDX-blue?style=flat-square" alt="License: MIT / Multi-SPDX" />
@@ -37,7 +37,7 @@
 
 ## Overview and Architecture
 
-**Googlebook OS on Surface Pro X** is an ARM64 port of Android 17 desktop Googlebook OS based on `mica 16833189` (`CL3B.260622.286.R2`) and Linux `6.18.60` for Microsoft Surface Pro X SQ1 and SQ2.
+**Googlebook OS on Surface Pro X** is an ARM64 port of Android 17 desktop Googlebook OS based on `mica 17068098` (`CL3B.260622.301.R2`) and Linux `6.18.60` for Microsoft Surface Pro X SQ1 and SQ2.
 
 The project maintains a single unified image shared across SQ1 and SQ2:
 
@@ -159,15 +159,17 @@ python3 tools/deploy-experimental-usb.py --manifest MANIFEST --layout LAYOUT --i
 Run `tools/Install-GooglebookDualBoot.cmd` as Administrator, or execute in an elevated PowerShell prompt:
 
 ```powershell
-# Check disk and dual-boot status
+# Check disk, BitLocker, and dual-boot status
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Status
 
-# Install same-disk dual-boot
+# Install same-disk dual-boot with 2880x1920 HiDPI GRUB menu (keeps GRUB first in UEFI, defaults to Windows or GooglebookOS)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Install -ImagePath D:\surface-pro-x-6.18-hybrid-generic.img.gz -TargetDiskNumber 0 -ShrinkOSVolumeGB 32
 
-# Switch default OS
+# Switch default countdown OS in GRUB (add -UefiBootOrder DirectWindows only to bypass GRUB into Windows Boot Manager)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action SwitchDefault -DefaultOS Windows
 ```
+
+- **BitLocker & Shrink Notes**: Disabling Secure Boot triggers Windows' 48-digit BitLocker recovery lock if `C:` is encrypted—decrypt first with `manage-bde -off C:` (or back up the 48-digit key and pass `-SkipBitLockerCheck`). If `C:` cannot shrink enough, the script automatically queries `Microsoft-Windows-Defrag` Event ID `259` to report the exact unmovable tail file and fix; pass `-NoGrubTheme` if you prefer a text-only GRUB menu.
 
 #### Option E: LiveCD USB Boot -> Install to Internal NVMe SSD
 Boot from USB, complete Touch Calibration, connect AC power, and open **Advanced Settings -> Install to Internal Disk** ([ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.md)). Confirm the target NVMe disk—this erases all internal partitions including Windows and does not migrate USB `userdata`—wait for the 5-partition GPT copy, SHA-256 verification, and UEFI setup, then tap **Shut down now**, **unplug the USB drive**, and power on.
@@ -237,7 +239,7 @@ python3 scripts/build.py --private-root PREPARED_INPUTS --output FRESH_LINUX_OUT
 ## Documentation Index
 
 ### Build, Dependencies & Deployment
-- [RELEASE-NOTES](docs/RELEASE-NOTES.md) — Version history and changelogs (`v0.7.0`–`v1.0.1`)
+- [RELEASE-NOTES](docs/RELEASE-NOTES.md) — Version history and changelogs (`v0.7.0`–`v1.1.1`)
 - [BUILD](docs/BUILD.md)
 - [STANDARD-BUILD](docs/STANDARD-BUILD.md)
 - [DEPENDENCIES](docs/DEPENDENCIES.md)

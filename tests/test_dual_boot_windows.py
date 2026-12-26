@@ -1,6 +1,9 @@
 """Static checks for the Windows dual-boot scripts (PS 5.1 / C# 4 compatibility)."""
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,9 +31,12 @@ class WindowsDualBootScripts(unittest.TestCase):
         self.assertIn('RunAs', text)
 
     def test_ps1_avoids_ps7_and_modern_csharp_syntax(self):
+        for path in (PS1, PS1_TEST):
+            text = path.read_text(encoding='utf-8-sig')
+            self.assertNotIn('ConvertFrom-Json -AsHashtable', text)
+            self.assertNotIn(' ?? ', text)
+            self.assertNotIn(' ?.', text)
         text = PS1.read_text(encoding='utf-8-sig')
-        self.assertNotIn('ConvertFrom-Json -AsHashtable', text)
-        self.assertNotIn(' ?? ', text)
         match = re.search(r"\$nativeCode\s*=\s*@'\r?\n(.*?)\r?\n'@", text, re.S)
         self.assertIsNotNone(match)
         csharp = match.group(1)
@@ -58,6 +64,21 @@ class WindowsDualBootScripts(unittest.TestCase):
             'CopyPartitionsToDiskUnallocated',
             'Refusing unallocated write for ',
             'lastErr != 21',
+            "[ValidateSet('GrubMenu', 'DirectWindows')]",
+            '$UefiBootOrder',
+            'uefi_boot_order',
+            '$SkipBitLockerCheck',
+            'manage-bde -off',
+            'Get-VolumeShrinkBlockerHint',
+            'Microsoft-Windows-Defrag',
+            '$NoGrubTheme',
+            'Sync-GrubThemeDirectory',
+            'set gfxmode=2880x1920,auto',
+            '--class googlebook',
+            '--class windows',
+            '--class rescue',
+            '--class reboot',
+            '--class shutdown',
         ):
             self.assertIn(token, text)
         self.assertLess(
@@ -65,6 +86,23 @@ class WindowsDualBootScripts(unittest.TestCase):
             text.index('[SpxDualBootNative]::SetDriveLayout($DiskNumber, $layout)'),
             'SameDisk install must stream into verified unallocated space before creating GPT entries',
         )
+
+    def test_powershell_51_parser_accepts_scripts_on_windows(self):
+        if os.name != 'nt' or not shutil.which('powershell.exe'):
+            self.skipTest('Windows PowerShell 5.1 host required for live AST check')
+        for path in (PS1, PS1_TEST):
+            cmd = (
+                "$t = $null; $e = $null; "
+                f"[void][System.Management.Automation.Language.Parser]::ParseFile('{path}', [ref]$t, [ref]$e); "
+                "if ($e -and $e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.ToString() }; exit 1 }"
+            )
+            res = subprocess.run(
+                ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f'{path.name} failed PS 5.1 AST parse: {res.stderr}')
 
 
 if __name__ == '__main__':

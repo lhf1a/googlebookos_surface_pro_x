@@ -20,7 +20,7 @@
   <p>
     <img src="https://img.shields.io/badge/Target-Surface_Pro_X_SQ1%2FSQ2-0078D4?style=flat-square" alt="目标设备：Surface Pro X SQ1/SQ2" />
     <img src="https://img.shields.io/badge/Arch-ARM64-blueviolet?style=flat-square" alt="架构：ARM64" />
-    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_16833189_(286.R2)-3DDC84?style=flat-square" alt="系统基线：Android 17 mica 16833189 (286.R2)" />
+    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_17068098_(301.R2)-3DDC84?style=flat-square" alt="系统基线：Android 17 mica 17068098 (301.R2)" />
     <img src="https://img.shields.io/badge/Kernel-Linux_6.18.60-FCC624?style=flat-square" alt="内核：Linux 6.18.60" />
     <img src="https://img.shields.io/badge/Graphics-Hybrid_Mesa_%2B_QTI-orange?style=flat-square" alt="图形栈：Hybrid Mesa + QTI" />
     <img src="https://img.shields.io/badge/License-MIT_%2F_Multi--SPDX-blue?style=flat-square" alt="协议：MIT / 多协议 SPDX" />
@@ -37,7 +37,7 @@
 
 ## 架构与概览
 
-**Googlebook OS on Surface Pro X** 是面向 Microsoft Surface Pro X SQ1 与 SQ2 的 ARM64 Android 17 桌面系统移植，基于 `mica 16833189`（`CL3B.260622.286.R2`）与 Linux `6.18.60` 内核构建。
+**Googlebook OS on Surface Pro X** 是面向 Microsoft Surface Pro X SQ1 与 SQ2 的 ARM64 Android 17 桌面系统移植，基于 `mica 17068098`（`CL3B.260622.301.R2`）与 Linux `6.18.60` 内核构建。
 
 项目维护一套统一镜像，同时覆盖 SQ1 与 SQ2：
 
@@ -159,15 +159,17 @@ python3 tools/deploy-experimental-usb.py --manifest MANIFEST --layout LAYOUT --i
 以管理员身份运行 `tools/Install-GooglebookDualBoot.cmd`，或在管理员 PowerShell 中执行：
 
 ```powershell
-# 查看磁盘与双启动状态
+# 查看磁盘、BitLocker 与双启动状态
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Status
 
-# 本机同盘安装双系统
+# 本机同盘安装双系统（默认部署 2880x1920 HiDPI GRUB 主题菜单并保持 GRUB 为 UEFI 首启动项）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Install -ImagePath D:\surface-pro-x-6.18-hybrid-generic.img.gz -TargetDiskNumber 0 -ShrinkOSVolumeGB 32
 
-# 切换默认启动系统
+# 切换 GRUB 倒计时默认进入的系统（仅当需跳过 GRUB 直进 Windows Boot Manager 时附加 -UefiBootOrder DirectWindows）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action SwitchDefault -DefaultOS Windows
 ```
+
+- **BitLocker 与压缩排障提示**：关闭 UEFI Secure Boot 会触发已加密 `C:` 盘的 48 位恢复密钥锁，建议安装前先执行 `manage-bde -off C:` 解密（或备份恢复密钥后附加 `-SkipBitLockerCheck`）；若 `C:` 盘可压缩空间不足，脚本会自动解析 `Microsoft-Windows-Defrag` 事件 `ID 259` 定位尾部不可移动文件并给出处理命令；附加 `-NoGrubTheme` 可改用纯文本 GRUB 菜单。
 
 #### 方案 E：USB LiveCD 模式写入内置硬盘
 从外接 USB 启动并完成触控校准后，接通电源并在 **高级设置 -> 写入内置硬盘**（[ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.zh-CN.md)）中选中内置 NVMe。确认操作——此操作会清空内置盘全部现有分区含 Windows，且不迁移 USB 盘上的 `userdata`——待 5 分区 GPT 重建、SHA-256 校验与独立 UEFI 写入完成后点击 **立即关机**，**拔出 USB 盘**再开机即可。
@@ -237,7 +239,7 @@ python3 scripts/build.py --private-root PREPARED_INPUTS --output FRESH_LINUX_OUT
 ## 文档索引
 
 ### 构建、依赖与部署
-- [RELEASE-NOTES](docs/RELEASE-NOTES.zh-CN.md) — 版本发布与更新日志（`v0.7.0`–`v1.0.1`）
+- [RELEASE-NOTES](docs/RELEASE-NOTES.zh-CN.md) — 版本发布与更新日志（`v0.7.0`–`v1.1.1`）
 - [BUILD](docs/BUILD.zh-CN.md)
 - [STANDARD-BUILD](docs/STANDARD-BUILD.zh-CN.md)
 - [DEPENDENCIES](docs/DEPENDENCIES.zh-CN.md)
