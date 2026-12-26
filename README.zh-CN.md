@@ -18,9 +18,10 @@
   </p>
 
   <p>
+    <a href="https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/Release-v1.1.1-2EA043?style=flat-square" alt="最新版本：v1.1.1" /></a>
     <img src="https://img.shields.io/badge/Target-Surface_Pro_X_SQ1%2FSQ2-0078D4?style=flat-square" alt="目标设备：Surface Pro X SQ1/SQ2" />
     <img src="https://img.shields.io/badge/Arch-ARM64-blueviolet?style=flat-square" alt="架构：ARM64" />
-    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_16833189_(286.R2)-3DDC84?style=flat-square" alt="系统基线：Android 17 mica 16833189 (286.R2)" />
+    <img src="https://img.shields.io/badge/Baseline-Android_17_mica_17068098_(301.R2)-3DDC84?style=flat-square" alt="系统基线：Android 17 mica 17068098 (301.R2)" />
     <img src="https://img.shields.io/badge/Kernel-Linux_6.18.60-FCC624?style=flat-square" alt="内核：Linux 6.18.60" />
     <img src="https://img.shields.io/badge/Graphics-Hybrid_Mesa_%2B_QTI-orange?style=flat-square" alt="图形栈：Hybrid Mesa + QTI" />
     <img src="https://img.shields.io/badge/License-MIT_%2F_Multi--SPDX-blue?style=flat-square" alt="协议：MIT / 多协议 SPDX" />
@@ -37,13 +38,13 @@
 
 ## 架构与概览
 
-**Googlebook OS on Surface Pro X** 是面向 Microsoft Surface Pro X SQ1 与 SQ2 的 ARM64 Android 17 桌面系统移植，基于 `mica 16833189`（`CL3B.260622.286.R2`）与 Linux `6.18.60` 内核构建。
+**Googlebook OS on Surface Pro X** 是面向 Microsoft Surface Pro X SQ1 与 SQ2（同时覆盖 LTE 版与纯 Wi-Fi 版 `Model 2010`）的 ARM64 Android 17 桌面系统移植，基于 `mica 17068098`（`CL3B.260622.301.R2`，安全补丁 `2026-12-01`）与 Linux `6.18.60` 内核构建（最新版本：[`v1.1.1`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/v1.1.1)）。
 
 项目维护一套统一镜像，同时覆盖 SQ1 与 SQ2：
 
-- **统一引导与设备路由**：SQ1 与 SQ2 共用同一套内核、模块与 initramfs。开机由 UEFI 加载定制 GRUB，并根据 SMBIOS 机型自动分发对应的 EL2 启动载荷与设备树。
-- **混合图形与显示栈**：EGL / GLES 与默认桌面由 Mesa Freedreno / Turnip 驱动；Vulkan 通过双 Vulkan 路由器按应用策略在 Turnip 与高通原生 Vulkan 之间切换，并为普通应用启用 `VM_BIND`；显示合成与内存分配由 QTI Display / HWC / SDM 与 Gralloc 协同完成。
-- **多媒体与硬件子系统**：集成 OMX 与 Venus 硬件视频编解码、音频路由、V4L2/CAMSS 与软件 ISP 摄像头、SLPI 传感器、IPTSd 触控与手写笔、双 Type-C 多屏输出、Wi-Fi 热点、QMI LOC GNSS、霍尔合盖休眠、OV7251 850nm 红外人脸解锁以及系统[高级设置](docs/ADVANCED-SETTINGS.zh-CN.md)。
+- **统一引导与设备路由**：SQ1 与 SQ2 共用同一套内核、模块与 initramfs。开机由 UEFI 加载定制 GRUB，并根据 SMBIOS 机型自动分发对应的 EL2 启动载荷、设备树及 LTE / 纯 Wi-Fi 无 Modem（`8180_CAS`）MPSS 固件，运行时按设备树自动识别 `Microsoft SQ1` / `Microsoft SQ2`。
+- **混合图形与显示栈**：系统、UI 与常规应用默认使用高通原生 QTI Vulkan（`VM_BIND`），并为 HWUI 与 RenderEngine 启用 SkiaVK；通过双 Vulkan 路由器按应用策略保留 Mesa Freedreno / Turnip（用于 EGL / GLES 及模拟器 / Vulkan 1.3 场景）。显示合成由 QTI Display / HWC / SDM 与 Gralloc 协同完成，启用 6 层 DPU RGB 硬件合成、VSync 去重及内置屏 `2.7 Gbps` `no-hpd` 链路加固。
+- **多媒体与硬件子系统**：集成 OMX 与 Venus 硬件视频编解码、同步扬声器通路与动态压缩、V4L2/CAMSS 与软件 ISP 摄像头、SLPI 传感器（含 SSC ACK 校验与断流自愈）、RT 调优的 `spi-hid` / `iptsd` 触控与手写笔、双 Type-C 多屏输出、Wi-Fi 热点、LTE 与原生 Android eSIM（LTE 机型）、QMI LOC GNSS、霍尔合盖休眠、OV7251 850nm 红外人脸解锁、救援模式内置 SFTP v3、在线 HDiffPatch 差分更新以及系统[高级设置](docs/ADVANCED-SETTINGS.zh-CN.md)。
 
 ### 预构建镜像下载
 
@@ -68,10 +69,10 @@ flowchart LR
 
 ### 目标设备
 
-| 设备型号 | SoC | 引导模式 | GPU 最高频率 | 构建配置 |
-| :--- | :--- | :---: | :---: | :---: |
-| **Surface Pro X 一代** | Microsoft SQ1 | EL2 | 661 MHz | hybrid |
-| **Surface Pro X 二代** | Microsoft SQ2 | EL2 | 700 MHz | hybrid |
+| 设备型号 | SoC | 覆盖版本 | 引导模式 | GPU 最高频率 | 构建配置 |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| **Surface Pro X 一代** | Microsoft SQ1 | LTE 版 & 纯 Wi-Fi 版（`Model 2010`） | EL2 | 661 MHz | hybrid |
+| **Surface Pro X 二代** | Microsoft SQ2 | LTE 版 & 纯 Wi-Fi 版（`Model 2010`） | EL2 | 700 MHz | hybrid |
 
 ### 功能支持矩阵
 
@@ -81,23 +82,28 @@ flowchart LR
 | :--- | :---: | :---: |
 | **UEFI / NVMe / USB 启动与存储** | ✅ 可用 | ✅ 可用 |
 | **音频：扬声器 / 麦克风 / USB-C** | ✅ 可用 | ✅ 可用 |
-| **Root / KernelSU** | ✅ 可用 | ✅ 可用 |
-| **Android 桌面与图形：GLES / Vulkan** | 🟡 部分可用 | 🟡 部分可用 |
+| **Root / KernelSU（`KernelSU-Next v3.4.2`）** | ✅ 可用 | ✅ 可用 |
+| **Android 桌面与图形：GLES / QCOM & Turnip Vulkan / SkiaVK** | 🟡 部分可用 | 🟡 部分可用 |
 | **视频编解码：OMX / Venus** | ✅ 可用 | ✅ 可用 |
 | **摄像头：前置 / 后置** | ✅ 可用 | ✅ 可用 |
-| **触控屏与手写笔** | ✅ 可用 | ✅ 可用 |
-| **传感器：自动亮度 / 自动旋转** | ✅ 可用 | ✅ 可用 |
-| **休眠 s2idle 与电源管理** | 🟡 部分可用 | 🟡 部分可用 |
-| **合盖休眠（霍尔 `SW_LID`）** | ✅ 可用 | ✅ 可用 |
-| **LTE 移动数据** | ✅ 可用 | ✅ 可用 |
-| **Wi-Fi / 热点 / 蓝牙 / SSH** | ✅ 可用 | ✅ 可用 |
+| **触控屏与手写笔（RT `spi-hid` / `iptsd`）** | ✅ 可用 | ✅ 可用 |
+| **传感器：4 路 DSP（含 `slpi`）/ 自动亮度 / 自动旋转** | ✅ 可用 | ✅ 可用 |
+| **休眠 `s2idle` 与电源管理** | 🟡 部分可用 | 🟡 部分可用 |
+| **合盖休眠（霍尔 `SW_LID` 与键盘姿态）** | ✅ 可用 | ✅ 可用 |
+| **LTE 移动数据与原生 eSIM（LTE 机型）** | ✅ 可用 | ✅ 可用 |
+| **Wi-Fi / 热点 / 蓝牙 / SSH & SFTP** | ✅ 可用 | ✅ 可用 |
 | **GNSS / GPS（QMI LOC AIDL V4）** | 🟡 部分可用 | 🟡 部分可用 |
 | **USB 存储 / Type Cover / 物理按键** | ✅ 可用 | ✅ 可用 |
 | **USB-C DP / 原生多屏设置** | ✅ 可用 | ✅ 可用 |
-| **下口 USB ADB** | ✅ 可用 | ✅ 可用 |
-| **高级设置**（[功能说明](docs/ADVANCED-SETTINGS.zh-CN.md)） | ✅ 可用 | ✅ 可用 |
+| **下口 USB ADB（`自动` / `主机` / `ADB`）** | ✅ 可用 | ✅ 可用 |
+| **高级设置与在线差分更新**（[功能说明](docs/ADVANCED-SETTINGS.zh-CN.md)） | ✅ 可用 | ✅ 可用 |
 | **红外人脸解锁（Class 2，OV7251）** | 🟡 部分可用 | ✅ 可用 |
 | **短信、休眠到磁盘** | ❌ 不可用 | ❌ 不可用 |
+
+> [!NOTE]
+> **SQ1 实机验证记录（[Issue #13](https://github.com/lhf1a/googlebookos_surface_pro_x/issues/13)、[Issue #5](https://github.com/lhf1a/googlebookos_surface_pro_x/issues/5)、[`v1.1.1`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/v1.1.1)）**：
+> - **SQ1 实机已确认正常**：4 个 EFI 预启动 DSP（`modem`、`cdsp`、`adsp`、`slpi`）全部挂载；全部 5 路硬件传感器在线（`spx-tcs3430` 光感、`LSM6DSO` 加速度/陀螺仪、`AK0991X` 磁力计），自动亮度与自动旋转正常；霍尔 `SW_LID` 合盖休眠与掀盖 `WAKE_REASON_LID` 唤醒正常；`s2idle` 合盖休眠唤醒通过（`success=1, fail=0`，零 `mmcx`/`mdss_gdsc`/`SNS_SEE_P` 报错）；`v1.1.0 → v1.1.1` 保留数据 `ota-full` 升级后正确识别 `ro.soc.model=Microsoft SQ1` 及 `4 KiB` 对齐 `super` 切片；无 LTE 纯 Wi-Fi 版（`Model 2010`）正常开机与 Wi-Fi 自动回连已验证。
+> - **SQ1 仍待进一步确认的边界**：`ov7251`（`0x60`）硬件探测、`IFace/default` AIDL HAL 与 `spx-face-overlay.apk` 初始化零崩溃，但尚未完成端到端人脸模板录入与解锁实测；整夜长时待机功耗、运营商 eSIM 套餐激活以及存量 `3,460 MiB`（`v0.9.9`–`v1.0.5`）内置盘物理机升级仍待更多社区实测反馈。
 
 ---
 
@@ -116,11 +122,12 @@ flowchart LR
 
 | 类别 | 测试项 | 实测结果 |
 | :--- | :--- | :--- |
-| **显示 / HWC** | `2880×1920@60` | **20/20** RGB 回读通过，**0** 次图层禁用 |
+| **显示 / HWC** | `2880×1920@60`（`no-hpd` / 2.7 Gbps） | **20/20** RGB 回读通过，**0** 次图层禁用；面板探测 `226 ms`（`v1.0.2`） |
 | **视频解码** | OMX H.264 / HEVC | H.264 `1080p@60` **562** 帧 / `9981 ms`，`320×240@30` **293** 帧 / `9961 ms` |
 | **摄像头** | 原生 JPEG 与软件 ISP 录像 | 后置 **4224×3136**，前置 **2592×1944**；支持 480p / 720p / 1080p |
-| **CPU 与温控** | 8 核 20 秒满载 | 小核 **300–1766.4 MHz**，大核 **825.6–3148.8 MHz**，峰值 **53.3 °C** |
-| **休眠 s2idle** | 单次休眠唤醒 | 最长 **59.199 s**，唤醒后显示、触控与音频正常 |
+| **CPU 与温控** | 8 核 20 秒满载（SQ2） | 小核 **300–1766.4 MHz**，大核 **825.6–3148.8 MHz**，峰值 **53.3 °C** |
+| **休眠 `s2idle`（SQ2）** | `v1.1.0` 多轮休眠唤醒 | **5/5** 通过（含约 6.5 分钟息屏唤醒），**0** 次 GDSC / 显示 / SLPI 报错 |
+| **SQ1 硬件与 `s2idle`** | `v1.1.0` / `v1.1.1`（[Issue #13](https://github.com/lhf1a/googlebookos_surface_pro_x/issues/13)） | **4/4** DSP（含 `slpi`）、**5/5** 传感器、霍尔合盖与 `s2idle` `success=1, fail=0`（冻结 `0.011s`，**0** 次 `mmcx`/`mdss_gdsc`/`SNS_SEE_P` 异常）；`v1.1.1` 保留数据升级与 `ro.soc.model=Microsoft SQ1` 已验证 |
 
 ---
 
@@ -130,7 +137,8 @@ flowchart LR
 
 > [!CAUTION]
 > **操作前请务必备份 Windows 系统与 BitLocker 恢复密钥。**
-> - 如需保留 Windows，请使用下方的 Windows 同盘双启动脚本，或刷入外接 USB 磁盘。
+> - 如需保留 Windows，请使用下方的 Windows 同盘双启动脚本，或刷入外接 USB 固态移动硬盘（NVMe 硬盘盒）。
+> - **不建议使用低速普通 U 盘**：随机读写过慢容易导致开机超时或系统组件无响应；强烈建议直接刷入内置 2230 NVMe SSD、同盘双启动，或使用外接 USB 固态硬盘。
 > - 启动时请确保只连接一块已刷入本系统的磁盘。
 
 ### 1. 前置准备
@@ -159,15 +167,17 @@ python3 tools/deploy-experimental-usb.py --manifest MANIFEST --layout LAYOUT --i
 以管理员身份运行 `tools/Install-GooglebookDualBoot.cmd`，或在管理员 PowerShell 中执行：
 
 ```powershell
-# 查看磁盘与双启动状态
+# 查看磁盘、BitLocker 与双启动状态
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Status
 
-# 本机同盘安装双系统
+# 本机同盘安装双系统（保持 GRUB 为 UEFI 首启动项，内置 BitLocker 预检与事件 259 压缩排障）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action Install -ImagePath D:\surface-pro-x-6.18-hybrid-generic.img.gz -TargetDiskNumber 0 -ShrinkOSVolumeGB 32
 
-# 切换默认启动系统
+# 切换 GRUB 倒计时默认启动系统（仅需跳过 GRUB 直进 Windows Boot Manager 时附加 -UefiBootOrder DirectWindows）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDualBoot.ps1 -Action SwitchDefault -DefaultOS Windows
 ```
+
+- **BitLocker 与压缩排障提示**：关闭 UEFI Secure Boot 会触发已加密 `C:` 盘的 48 位恢复密钥锁，建议安装前先执行 `manage-bde -off C:` 解密（或备份恢复密钥后附加 `-SkipBitLockerCheck`）；若 `C:` 盘可压缩空间不足，脚本会自动解析 `Microsoft-Windows-Defrag` 事件 `ID 259` 定位尾部不可移动文件并给出处理命令。
 
 #### 方案 E：USB LiveCD 模式写入内置硬盘
 从外接 USB 启动并完成触控校准后，接通电源并在 **高级设置 -> 写入内置硬盘**（[ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.zh-CN.md)）中选中内置 NVMe。确认操作——此操作会清空内置盘全部现有分区含 Windows，且不迁移 USB 盘上的 `userdata`——待 5 分区 GPT 重建、SHA-256 校验与独立 UEFI 写入完成后点击 **立即关机**，**拔出 USB 盘**再开机即可。
@@ -180,8 +190,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDu
 
 ### 4. 已有系统的升级（在线差分 OTA、本地包与 ADB）
 
-- **在线差分更新（推荐）**：`v1.0.0`–`v1.1.1` 用户可先从 Release [`ota-delta-store`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/ota-delta-store) 覆盖安装 `SurfaceAdvancedControl-v2.9.apk`（同签名、无需卸载），再打开 **系统设置 -> 系统更新**（或 **高级设置 -> 系统更新**）点击 **检查更新**；索引与差分计算表见 [ota-delta/](ota-delta/README.zh-CN.md)。
-- **本地 OTA 升级**：在系统更新页选择 `.tar.gz` 升级包或 `.img` / `.img.gz` 整盘镜像，可选择 **保留用户数据**（保留 `/data`、触控校准、设置与 `grub.cfg`）或 **清除数据并重装**。
+- **在线差分更新（推荐）**：`v1.0.0`–`v1.1.1` 用户可先从 Release [`ota-delta-store`](https://github.com/lhf1a/googlebookos_surface_pro_x/releases/tag/ota-delta-store) 覆盖安装 `SurfaceAdvancedControl-v2.9.apk`（同签名、无需卸载），再打开 **系统设置 -> 系统更新**（或 **高级设置 -> 系统更新**）点击 **检查更新**（旧运行时 `ota_bridge_version=1` 自动匹配兼容的 `super-delta` / `ota-esp` 过渡包；集成 `hpatchz` 的 `ota_bridge_version=2` 自动下载极简 HDiffPatch 差分包）；索引与差分计算表见 [ota-delta/](ota-delta/README.zh-CN.md)。
+- **本地 OTA 升级（`v1.1.1` 选包说明）**：在系统更新页任选一种 `.tar.gz` 升级包（三种 OTA 为替代方案，非分卷）或 `.img` / `.img.gz` 整盘镜像，选择 **保留用户数据**（保留 `/data`、触控校准、设置与 `grub.cfg`）或 **清除数据并重装**：
+  - **`v0.9.9`–`v1.0.5`**（`286.R2`，含 `3,460 MiB` 旧内置盘安装——`v1.1.1` 通过 `4 KiB` 切片紧缩已支持直接原地升级）：使用 `*-ota-super-delta-v1.1.1.tar.gz` 或 `*-ota-full-v1.1.1.tar.gz`。
+  - **`v1.1.0`** 或更早版本：使用 `*-ota-full-v1.1.1.tar.gz`（`v1.1.1` 将 `301.R2` 切片重排为 `4 KiB` 对齐，`*-ota-esp-v1.1.1.tar.gz` 仅适用于已处于 `v1.1.1` 的设备）。
+  - **离线升级耗时提示（约 10 分钟）**：离线 `ota-full` / `ota-super-delta` 刷写及首次开机缓存重建共需约 10 分钟（`v1.1.0+` 提供 `/dev/console` 实时进度条；旧版重启期间可能较长时间黑屏无提示，请全程接通电源，切勿强制断电）。
 - **PC 端 ADB 一键升级**：Windows 运行 `tools/Upgrade-GooglebookViaAdb.cmd` / `.ps1`，Linux / macOS 运行 `tools/upgrade-googlebook-via-adb.sh`，详见 [OTA-HANDOFF](docs/OTA-HANDOFF.zh-CN.md)。
 
 ---
@@ -191,8 +204,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GooglebookDu
 系统内置 **高级设置**（`SurfaceAdvancedControl.apk`），提供免手动 KernelSU 授权的调试与硬件调优能力（详见 [ADVANCED-SETTINGS](docs/ADVANCED-SETTINGS.zh-CN.md)）：
 
 - **IP 展示与网络 ADB（`TCP 5555`）**：实时查看 LAN / VM IP，一键持久化开关网络 ADB（`adb connect <LAN_IP>:5555`，开启 `ro.adb.secure=1` 授权）；关闭时自动保留 `tcp:localhost:5555`，不影响下口有线 `adb-usb-bridge`。
-- **initramfs `root` SSH（`TCP 22`）**：开关早期命名空间 Dropbear SSH（默认锁定 `root` 密码），支持应用内密码/公钥管理及 `/root/.ssh` 软链持久化（开发机可直接 `ssh-copy-id root@<LAN_IP>`）。
-- **下口 USB ADB 与 GRUB 救援模式**：**下方** Type-C 接口支持有线 `adb devices`（[TYPEC](docs/TYPEC.zh-CN.md)）。若系统进桌面异常，可在 GRUB 选择 **救援模式**（`spx-rescue` / `sq2.rescue=1`）启用内置 USB 网卡驱动、`wifi-tui` 配网与端口 `22` SSH（[BUILD](docs/BUILD.zh-CN.md#7-边界)）。
+- **initramfs `root` SSH 与 SFTP（`TCP 22`）**：开关早期命名空间 Dropbear SSH（默认锁定 `root` 密码），内置静态 ARM64 SFTP v3 服务端（`/usr/libexec/sftp-server`），支持应用内密码/公钥管理及 `/root/.ssh` 软链持久化（开发机可直接使用 `ssh-copy-id root@<LAN_IP>`、`sftp` 及现代 SFTP 模式 `scp`）。
+- **下口 USB ADB 与 GRUB 救援模式**：**下方** Type-C 接口支持 `自动` / `主机` / `ADB` 切换与有线 `adb devices`（[TYPEC](docs/TYPEC.zh-CN.md)）。若系统进桌面异常，可在 GRUB 选择 **救援模式**（`spx-rescue` / `sq2.rescue=1`）启用内置 USB 网卡驱动、`wifi-tui` 配网与端口 `22` SSH/SFTP（[BUILD](docs/BUILD.zh-CN.md#7-边界)）。
 
 ---
 
@@ -237,7 +250,7 @@ python3 scripts/build.py --private-root PREPARED_INPUTS --output FRESH_LINUX_OUT
 ## 文档索引
 
 ### 构建、依赖与部署
-- [RELEASE-NOTES](docs/RELEASE-NOTES.zh-CN.md) — 版本发布与更新日志（`v0.7.0`–`v1.0.1`）
+- [RELEASE-NOTES](docs/RELEASE-NOTES.zh-CN.md) — 版本发布与更新日志（`v0.7.0`–`v1.1.1`）
 - [BUILD](docs/BUILD.zh-CN.md)
 - [STANDARD-BUILD](docs/STANDARD-BUILD.zh-CN.md)
 - [DEPENDENCIES](docs/DEPENDENCIES.zh-CN.md)
