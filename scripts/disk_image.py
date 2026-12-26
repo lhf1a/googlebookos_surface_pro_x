@@ -821,6 +821,53 @@ def rescue_efi(tree, efi, graphics_argument='sq2.vulkan=qcom'):
         (directory/'SHA256SUMS').unlink(missing_ok=True)
 
 
+def standard_grub_cfg(enable_theme=True):
+    lines = [
+        'set timeout=5',
+        'set default=spx-single-user',
+    ]
+    if enable_theme:
+        lines.extend([
+            '',
+            'set spx_theme_dir=""',
+            'if [ -f "$prefix/theme/theme.txt" ]; then',
+            '    set spx_theme_dir="$prefix/theme"',
+            'elif [ -f "$cmdpath/theme/theme.txt" ]; then',
+            '    set spx_theme_dir="$cmdpath/theme"',
+            'fi',
+            'if [ -n "$spx_theme_dir" ]; then',
+            '    insmod all_video',
+            '    insmod efi_gop',
+            '    insmod font',
+            '    insmod gfxterm',
+            '    insmod gfxmenu',
+            '    insmod png',
+            '    for f in "$spx_theme_dir/spx-sans-bold-36.pf2" "$spx_theme_dir/spx-sans-regular-32.pf2" "$spx_theme_dir/spx-sans-regular-22.pf2"; do',
+            '        if [ -f "$f" ]; then',
+            '            loadfont "$f"',
+            '        fi',
+            '    done',
+            '    set gfxmode=2880x1920,auto',
+            '    set gfxpayload=keep',
+            '    terminal_output gfxterm',
+            '    set theme="$spx_theme_dir/theme.txt"',
+            'fi',
+        ])
+    lines.extend([
+        '',
+        "menuentry 'Surface Pro X Linux 6.18 - single user 0' --class googlebook --id spx-single-user {",
+        ' chainloader /EFI/SQ2Nat/start.efi',
+        '}',
+        "menuentry 'Surface Pro X Linux 6.18 - rescue (SSH / Wi-Fi / USB)' --class rescue --id spx-rescue {",
+        ' chainloader /EFI/SQ2Res/start.efi',
+        '}',
+        "menuentry 'Reboot' --class reboot --id reboot { reboot }",
+        "menuentry 'Power off' --class shutdown --id halt { halt }",
+        '',
+    ])
+    return '\n'.join(lines)
+
+
 def build(args):
     require(os.name=='posix','Use Linux/WSL for filesystem image tools')
     output = args.output.resolve()
@@ -950,7 +997,11 @@ def build(args):
     install_boot_source(tree, Path(shim))
     hardware_panel_profiles(tree)
     (tree/'SPX-IMAGE.txt').write_text('SPX_IMAGE_FORMAT=1\nSPX_RELEASE=6.18-'+selected['baseline']+'-single-user\nPRIVATE_IDENTITY_PRESENT='+('0' if getattr(args, 'anonymous', False) else '1')+'\n')
-    (tree/'EFI/BOOT/grub.cfg').write_text("set timeout=5\nset default=spx-single-user\n\nmenuentry 'Surface Pro X Linux 6.18 - single user 0' --id spx-single-user {\n chainloader /EFI/SQ2Nat/start.efi\n}\nmenuentry 'Surface Pro X Linux 6.18 - rescue (SSH / Wi-Fi / USB)' --id spx-rescue {\n chainloader /EFI/SQ2Res/start.efi\n}\nmenuentry 'Power off' { halt }\n")
+    theme_src = ROOT/'assets/grub-theme'
+    use_theme = not getattr(args, 'no_grub_theme', False) and (theme_src/'theme.txt').is_file()
+    if use_theme:
+        shutil.copytree(theme_src, tree/'EFI/BOOT/theme', dirs_exist_ok=resume)
+    (tree/'EFI/BOOT/grub.cfg').write_text(standard_grub_cfg(enable_theme=use_theme))
     esp_only = bool(getattr(args, 'esp_only', False))
     (output/'LAYOUT.json').write_text(json.dumps({'image_bytes':image_bytes,'partitions':parts,'template':str(template) if template else None,'partition_boundaries_preserved':bool(template) and not minimal_partitions,'minimal_partitions':minimal_partitions},indent=2)+'\n')
     files={p.relative_to(tree).as_posix():{'bytes':p.stat().st_size} for p in tree.rglob('*') if p.is_file()}

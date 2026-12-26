@@ -588,13 +588,38 @@ write_standard_grub_cfg() {
 set timeout=5
 set default=spx-single-user
 
-menuentry 'Surface Pro X Linux 6.18 - single user 0' --id spx-single-user {
+set spx_theme_dir=""
+if [ -f "$prefix/theme/theme.txt" ]; then
+    set spx_theme_dir="$prefix/theme"
+elif [ -f "$cmdpath/theme/theme.txt" ]; then
+    set spx_theme_dir="$cmdpath/theme"
+fi
+if [ -n "$spx_theme_dir" ]; then
+    insmod all_video
+    insmod efi_gop
+    insmod font
+    insmod gfxterm
+    insmod gfxmenu
+    insmod png
+    for f in "$spx_theme_dir/spx-sans-bold-36.pf2" "$spx_theme_dir/spx-sans-regular-32.pf2" "$spx_theme_dir/spx-sans-regular-22.pf2"; do
+        if [ -f "$f" ]; then
+            loadfont "$f"
+        fi
+    done
+    set gfxmode=2880x1920,auto
+    set gfxpayload=keep
+    terminal_output gfxterm
+    set theme="$spx_theme_dir/theme.txt"
+fi
+
+menuentry 'Surface Pro X Linux 6.18 - single user 0' --class googlebook --id spx-single-user {
  chainloader /EFI/SQ2Nat/start.efi
 }
-menuentry 'Surface Pro X Linux 6.18 - rescue (SSH / Wi-Fi / USB)' --id spx-rescue {
+menuentry 'Surface Pro X Linux 6.18 - rescue (SSH / Wi-Fi / USB)' --class rescue --id spx-rescue {
  chainloader /EFI/SQ2Res/start.efi
 }
-menuentry 'Power off' { halt }
+menuentry 'Reboot' --class reboot --id reboot { reboot }
+menuentry 'Power off' --class shutdown --id halt { halt }
 GRUBEOF
     sync 2>/dev/null || true
     mv -f "$_wg_dst.spxtmp" "$_wg_dst"
