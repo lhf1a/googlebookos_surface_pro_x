@@ -77,9 +77,9 @@ try {
     # 3. Verify SameDisk partition planning puts userdata last and respects gap bounds.
     $parsedImg = Get-ValidatedImageInfo $gzPath
     $gap = [pscustomobject]@{
-        StartOffset = [long](100 * 1MB)
-        EndOffset   = [long](132 * 1MB)
-        SizeBytes   = [long](32 * 1MB)
+        StartOffset       = [long](100 * 1MB)
+        EndOffset         = [long](132 * 1MB)
+        SizeBytes         = [long](32 * 1MB)
         HasPartitionAfter = $true
     }
     $plan = Build-SameDiskPartitionPlan -ImageInfo $parsedImg -Gap $gap -RequestedDataSizeGB 0
@@ -105,7 +105,98 @@ try {
         throw 'grub.cfg must NOT have a UTF-8 BOM'
     }
 
-    Write-Output 'PASS: Googlebook dual-boot PowerShell/C# parser, planner, and GRUB tests passed'
+    # 5. Verify UEFI boot order registration keeps GRUB first by default even when -DefaultOS Windows.
+    $script:MockBcdCalls = New-Object System.Collections.Generic.List[string]
+    $testGuid = '{11111111-2222-3333-4444-555555555555}'
+    function Invoke-BcdEdit([string[]]$Arguments) {
+        $joined = ($Arguments -join ' ')
+        $script:MockBcdCalls.Add($joined)
+        if ($joined -eq '/enum firmware') {
+            return [pscustomobject]@{
+                ExitCode = 0
+                Output   = "Firmware Boot Manager`nidentifier {fwbootmgr}`n`nFirmware Application (101fffff)`nidentifier $testGuid`ndescription Googlebook OS`npath \EFI\GooglebookOS\BOOTAA64.EFI"
+            }
+        }
+        return [pscustomobject]@{ ExitCode = 0; Output = 'The operation completed successfully.' }
+    }
+
+    $script:MockBcdCalls.Clear()
+    $retGuid1 = Register-GooglebookUefiBootEntry -EfiPath '\EFI\GooglebookOS\BOOTAA64.EFI' -PartitionDeviceArg $null -RecordedGuid $testGuid -DefaultOS 'Windows'
+    if ($retGuid1 -ne $testGuid) { throw 'Expected existing Googlebook BCD GUID' }
+    if (-not $script:MockBcdCalls.Contains("/set {fwbootmgr} displayorder $testGuid /addfirst")) {
+        throw '-DefaultOS Windows with default UefiBootOrder=GrubMenu MUST keep GRUB first (/addfirst)'
+    }
+    if ($script:MockBcdCalls.Contains('/set {fwbootmgr} displayorder {bootmgr} /addfirst')) {
+        throw '-DefaultOS Windows with default UefiBootOrder=GrubMenu must NOT put {bootmgr} first'
+    }
+
+    $script:MockBcdCalls.Clear()
+    $null = Register-GooglebookUefiBootEntry -EfiPath '\EFI\GooglebookOS\BOOTAA64.EFI' -PartitionDeviceArg $null -RecordedGuid $testGuid -DefaultOS 'Windows' -UefiBootOrder 'DirectWindows'
+    if (-not $script:MockBcdCalls.Contains('/set {fwbootmgr} displayorder {bootmgr} /addfirst')) {
+        throw 'UefiBootOrder=DirectWindows with -DefaultOS Windows must place {bootmgr} first'
+    }
+
+    $script:MockBcdCalls.Clear()
+    $null = Register-GooglebookUefiBootEntry -EfiPath '\EFI\GooglebookOS\BOOTAA64.EFI' -PartitionDeviceArg $null -RecordedGuid $testGuid -DefaultOS 'GooglebookOS' -UefiBootOrder 'DirectWindows'
+    if (-not $script:MockBcdCalls.Contains("/set {fwbootmgr} displayorder $testGuid /addfirst")) {
+        throw '-DefaultOS GooglebookOS must always place GRUB first'
+    }
+
+    # 6. Verify Event ID 259 volume shrink blocker parser & remediation hints.
+    $sviEvt = [pscustomobject]@{
+        Properties = @(
+            [pscustomobject]@{ Value = 'Local Disk (C:)' },
+            [pscustomobject]@{ Value = '\\?\Volume{ed7a0380-0a04-4357-a195-8b2508d0f880}' },
+            [pscustomobject]@{ Value = '\System Volume Information\{3808876b-c176-4e48-b7ae-04046e6cc752}::$DATA' },
+            [pscustomobject]@{ Value = '0x325974f' }
+        )
+        Message = 'A volume shrink analysis was initiated on volume Local Disk (C:).'
+    }
+    $otherDriveEvt = [pscustomobject]@{
+        Properties = @(
+            [pscustomobject]@{ Value = 'Data (D:)' },
+            [pscustomobject]@{ Value = '\\?\Volume{11111111-1111-1111-1111-111111111111}' },
+            [pscustomobject]@{ Value = '\pagefile.sys::$DATA' },
+            [pscustomobject]@{ Value = '0x1111' }
+        )
+        Message = 'A volume shrink analysis was initiated on volume Data (D:).'
+    }
+    $hintSvi = Get-VolumeShrinkBlockerHint -DriveLetter 'C:' -EventsOverride @($otherDriveEvt, $sviEvt)
+    if ($hintSvi -notmatch 'vssadmin delete shadows' -or $hintSvi -notmatch '0x325974f') {
+        throw "Unexpected System Volume Information shrink hint: $hintSvi"
+    }
+
+    $msgOnlyEvt = [pscustomobject]@{
+        Properties = @()
+        Message    = "A volume shrink analysis was initiated on volume Local Disk (C:).`r`n - The last unmovable file appears to be: \ProgramData\Microsoft\ClickToRun\ProductReleases\activeoperations.db::`$DATA`r`n - The last cluster of the file is: 0x33715cf"
+    }
+    $hintC2r = Get-VolumeShrinkBlockerHint -DriveLetter 'C' -EventsOverride @($msgOnlyEvt)
+    if ($hintC2r -notmatch 'ClickToRunSvc' -or $hintC2r -notmatch 'activeoperations\.db') {
+        throw "Unexpected ClickToRun message-fallback shrink hint: $hintC2r"
+    }
+
+    if ((Format-VolumeShrinkBlockerHint -UnmovablePath '\pagefile.sys::$DATA' -DriveLetter 'C') -notmatch 'No paging file') {
+        throw 'Missing pagefile.sys remediation hint'
+    }
+    if ((Format-VolumeShrinkBlockerHint -UnmovablePath '\hiberfil.sys::$DATA' -DriveLetter 'C') -notmatch 'powercfg /h off') {
+        throw 'Missing hiberfil.sys remediation hint'
+    }
+    if ((Format-VolumeShrinkBlockerHint -UnmovablePath '\Users\test\OneDrive\vault.vhdx::$DATA' -DriveLetter 'C') -notmatch 'onedrive\.exe /shutdown') {
+        throw 'Missing OneDrive remediation hint'
+    }
+
+    $hintWrongDrive = Get-VolumeShrinkBlockerHint -DriveLetter 'C:' -EventsOverride @($otherDriveEvt)
+    if ($hintWrongDrive -ne '') {
+        throw "Unrelated drive Event 259 must not be reported for C:, got: $hintWrongDrive"
+    }
+
+    # 7. Verify BitLocker helper predicates.
+    if (-not (Test-BitLockerProtectionActive 'On') -or -not (Test-BitLockerProtectionActive 'Protection On') -or -not (Test-BitLockerProtectionActive '保护已打开') -or (Test-BitLockerProtectionActive 'Off') -or (Test-BitLockerProtectionActive 'Unknown')) {
+        throw 'Test-BitLockerProtectionActive predicate mismatch'
+    }
+    Assert-SameDiskBitLockerSafe -DiskNumber 0 -SkipCheck
+
+    Write-Output 'PASS: Googlebook dual-boot PowerShell/C# parser, planner, UEFI boot order, shrink diagnostics, and BitLocker tests passed'
 } finally {
     Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

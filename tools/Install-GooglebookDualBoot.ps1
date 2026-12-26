@@ -35,9 +35,14 @@ param(
     [ValidateSet('Auto', 'WindowsEspShim', 'Sq2ProbeDirect')]
     [string]$EspMode = 'Auto',
 
+    [ValidateSet('GrubMenu', 'DirectWindows')]
+    [string]$UefiBootOrder = 'GrubMenu',
+
     [string]$ConfirmErase,
 
     [switch]$SkipSecureBootCheck,
+
+    [switch]$SkipBitLockerCheck,
 
     [switch]$KeepPartitionsOnUninstall
 )
@@ -725,13 +730,205 @@ function Get-SecureBootState {
 }
 
 function Get-BitLockerState([string]$DriveLetter) {
+    $clean = if ($DriveLetter) { $DriveLetter.TrimEnd(':', '\') } else { 'C' }
+    $mount = "${clean}:"
     try {
         if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {
-            $v = Get-BitLockerVolume -MountPoint "${DriveLetter}:" -ErrorAction Stop
+            $v = Get-BitLockerVolume -MountPoint $mount -ErrorAction Stop
             return $v.ProtectionStatus.ToString()
         }
     } catch {}
+    if ($clean -match '^[A-Za-z]$') {
+        try {
+            $wmiVol = $null
+            if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+                $wmiVol = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName 'Win32_EncryptableVolume' -Filter "DriveLetter='$mount'" -ErrorAction Stop
+                if ($wmiVol) {
+                    $statusRes = Invoke-CimMethod -InputObject $wmiVol -MethodName 'GetProtectionStatus' -ErrorAction Stop
+                    if ($null -ne $statusRes -and ($null -eq $statusRes.ReturnValue -or [int]$statusRes.ReturnValue -eq 0) -and $null -ne $statusRes.ProtectionStatus) {
+                        if ([int]$statusRes.ProtectionStatus -eq 1) { return 'On' }
+                        if ([int]$statusRes.ProtectionStatus -eq 0) { return 'Off' }
+                    }
+                }
+            } elseif (Get-Command Get-WmiObject -ErrorAction SilentlyContinue) {
+                $wmiVol = Get-WmiObject -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -Class 'Win32_EncryptableVolume' -Filter "DriveLetter='$mount'" -ErrorAction Stop
+                if ($wmiVol) {
+                    $statusRes = $wmiVol.GetProtectionStatus()
+                    if ($null -ne $statusRes -and ($null -eq $statusRes.ReturnValue -or [int]$statusRes.ReturnValue -eq 0) -and $null -ne $statusRes.ProtectionStatus) {
+                        if ([int]$statusRes.ProtectionStatus -eq 1) { return 'On' }
+                        if ([int]$statusRes.ProtectionStatus -eq 0) { return 'Off' }
+                    }
+                }
+            }
+        } catch {}
+    }
+    try {
+        if (Get-Command manage-bde.exe -ErrorAction SilentlyContinue) {
+            $raw = (& manage-bde.exe -status $mount 2>$null) -join "`n"
+            if ($raw -match '(?im)^\s*(Protection Status|保护状态)\s*[:：]\s*(Protection On|保护已打开)(?:\s|$)') { return 'On' }
+            if ($raw -match '(?im)^\s*(Protection Status|保护状态)\s*[:：]\s*(Protection Off|保护已关闭)(?:\s|$)') { return 'Off' }
+        }
+    } catch {}
     return 'Unknown'
+}
+
+function Test-BitLockerProtectionActive([string]$State) {
+    if (-not $State) { return $false }
+    return ($State.Trim() -in @('On', '1', 'Protection On', 'ProtectionOn', '保护已打开'))
+}
+
+function Test-IsInteractiveSession {
+    try {
+        if (-not [Environment]::UserInteractive) { return $false }
+        if ([Console]::IsInputRedirected) { return $false }
+        $cmdLine = [Environment]::CommandLine
+        if ($cmdLine -and ($cmdLine -match '(?i)(?:^|\s)-NonInteractive(?:\s|$)')) { return $false }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Assert-SameDiskBitLockerSafe {
+    param(
+        [int]$DiskNumber,
+        [switch]$SkipCheck
+    )
+    if ($SkipCheck) { return }
+    $osDrive = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd(':', '\') } else { 'C' }
+    $isOsDisk = $false
+    try {
+        $d = Get-Disk -Number $DiskNumber -ErrorAction SilentlyContinue
+        if ($d -and ($d.IsBoot -or $d.IsSystem)) { $isOsDisk = $true }
+    } catch {}
+    if (-not $isOsDisk) {
+        try {
+            $osPart = Get-Partition -DriveLetter $osDrive -ErrorAction SilentlyContinue
+            if ($osPart -and $osPart.DiskNumber -eq $DiskNumber) { $isOsDisk = $true }
+        } catch {}
+    }
+    if (-not $isOsDisk) { return }
+
+    $blState = Get-BitLockerState $osDrive
+    if (-not (Test-BitLockerProtectionActive $blState)) { return }
+
+    Write-Warning "BitLocker protection is ACTIVE on ${osDrive}: (status: $blState). Disabling Secure Boot in Surface UEFI to boot Googlebook OS will trigger Windows' 48-digit BitLocker recovery lock."
+    Write-Warning "Recommended: decrypt first via 'manage-bde -off ${osDrive}:' (check progress with 'manage-bde -status ${osDrive}:'), or back up your 48-digit recovery key and pass -SkipBitLockerCheck."
+
+    if (-not (Test-IsInteractiveSession)) {
+        throw "BitLocker protection is active on ${osDrive}:. Run 'manage-bde -off ${osDrive}:' first, or back up your 48-digit recovery key and re-run with -SkipBitLockerCheck."
+    }
+    $ans = Read-Host "Have you backed up your 48-digit BitLocker recovery key and want to continue anyway? (y/N)"
+    if ($ans -notin @('y', 'Y', 'yes', 'YES')) {
+        throw "Installation aborted because BitLocker protection is active on ${osDrive}:."
+    }
+}
+
+function Format-VolumeShrinkBlockerHint {
+    param(
+        [string]$UnmovablePath,
+        [string]$DriveLetter = 'C',
+        [string]$LastCluster = ''
+    )
+    if (-not $UnmovablePath -or -not $UnmovablePath.Trim()) { return '' }
+    $cleanDrive = if ($DriveLetter) { $DriveLetter.TrimEnd(':', '\') } else { 'C' }
+    $rawPath = $UnmovablePath.Trim()
+    $displayPath = $rawPath -replace '::\$[A-Za-z0-9_]+$', ''
+    $clusterNote = if ($LastCluster -and $LastCluster.Trim()) { " (last cluster $($LastCluster.Trim()))" } else { '' }
+
+    if ($displayPath -match '(?i)(^|\\)pagefile\.sys$') {
+        $fix = "Paging file. Temporarily set Virtual Memory on ${cleanDrive}: to 'No paging file' (SystemPropertiesPerformance.exe), reboot, run the installer, then restore System managed paging file."
+    } elseif ($displayPath -match '(?i)(^|\\)(hiberfil|swapfile)\.sys$') {
+        $fix = "Hibernation/swap file. Run 'powercfg /h off' in an elevated prompt, retry shrinking/installing, then re-enable with 'powercfg /h on' if needed."
+    } elseif ($displayPath -match '(?i)(^|\\)System Volume Information(\\|$)') {
+        $fix = "Volume Shadow Copy / System Restore metadata. Run 'vssadmin delete shadows /for=${cleanDrive}: /all' or temporarily disable System Protection (SystemPropertiesProtection.exe) on ${cleanDrive}: and retry."
+    } elseif ($displayPath -match '(?i)(^|\\)OneDrive([^\\]*)(\\|$)') {
+        $fix = "OneDrive local file/cache. Quit OneDrive ('onedrive.exe /shutdown') or mark large local OneDrive files as 'Free up space' and retry."
+    } elseif ($displayPath -match '(?i)\\Microsoft\\ClickToRun(\\|$)') {
+        $fix = "Microsoft Office Click-to-Run cache/database. Run 'Stop-Service ClickToRunSvc -Force', retry shrinking/installing, then 'Start-Service ClickToRunSvc'."
+    } elseif ($displayPath -match '(?i)(^|\\)\$(Mft|Bitmap|LogFile|UsnJrnl|Secure|Extend)') {
+        $fix = "NTFS metadata ($displayPath). Run 'Optimize-Volume -DriveLetter $cleanDrive -Defrag -Verbose' (or 'fsutil usn deletejournal /d ${cleanDrive}:' if `$UsnJrnl) and retry."
+    } else {
+        $fix = "Run 'Optimize-Volume -DriveLetter $cleanDrive -Defrag' or stop the process/service holding '$displayPath' and retry."
+    }
+    return "Event ID 259 shrink blocker on ${cleanDrive}:${clusterNote}: '$displayPath' -> $fix"
+}
+
+function Get-VolumeShrinkBlockerHint {
+    param(
+        [string]$DriveLetter = 'C',
+        $EventsOverride = $null
+    )
+    $cleanDrive = if ($DriveLetter) { $DriveLetter.TrimEnd(':', '\') } else { 'C' }
+    $events = @()
+    if ($null -ne $EventsOverride) {
+        $events = @($EventsOverride)
+    } else {
+        try {
+            if (Get-Command Get-WinEvent -ErrorAction SilentlyContinue) {
+                $events = @(Get-WinEvent -FilterHashtable @{
+                    LogName      = 'Application'
+                    ProviderName = 'Microsoft-Windows-Defrag'
+                    Id           = 259
+                    StartTime    = (Get-Date).AddMinutes(-10)
+                } -MaxEvents 10 -ErrorAction SilentlyContinue)
+                if ($events.Count -eq 0) {
+                    $events = @(Get-WinEvent -FilterHashtable @{
+                        LogName      = 'Application'
+                        ProviderName = 'Microsoft-Windows-Defrag'
+                        Id           = 259
+                    } -MaxEvents 5 -ErrorAction SilentlyContinue)
+                }
+            }
+        } catch {}
+    }
+    if ($events.Count -eq 0) { return '' }
+
+    $drivePattern = '(?i)(\(' + [regex]::Escape($cleanDrive) + ':\)|\b' + [regex]::Escape($cleanDrive) + ':)'
+    $selected = $null
+    foreach ($evt in $events) {
+        $volProp = ''
+        try {
+            if ($evt.Properties -and $evt.Properties.Count -ge 1 -and $null -ne $evt.Properties[0].Value) {
+                $volProp = [string]$evt.Properties[0].Value
+            }
+        } catch {}
+        $msgText = if ($evt.Message) { [string]$evt.Message } else { '' }
+        if (($volProp -and $volProp -match $drivePattern) -or ($msgText -and $msgText -match $drivePattern)) {
+            $selected = $evt
+            break
+        }
+    }
+    if (-not $selected) { return '' }
+
+    $blockerPath = ''
+    $cluster = ''
+    try {
+        if ($selected.Properties -and $selected.Properties.Count -ge 3 -and $null -ne $selected.Properties[2].Value) {
+            $blockerPath = [string]$selected.Properties[2].Value
+        }
+        if ($selected.Properties -and $selected.Properties.Count -ge 4 -and $null -ne $selected.Properties[3].Value) {
+            $cluster = [string]$selected.Properties[3].Value
+        }
+    } catch {}
+
+    if (-not $blockerPath -and $selected.Message) {
+        $msg = [string]$selected.Message
+        $mStream = [regex]::Match($msg, '(\\\\?[^\r\n]+?::\$[A-Za-z0-9_]+)')
+        if ($mStream.Success) {
+            $blockerPath = ($mStream.Groups[1].Value -replace '\r?\n\s*', '')
+        } else {
+            $mLine = [regex]::Match($msg, '(?m)^\s*-\s*[^:\r\n]+:\s*(\\\\?[^\r\n]+?)\s*$')
+            if ($mLine.Success) { $blockerPath = $mLine.Groups[1].Value }
+        }
+        if (-not $cluster) {
+            $mClus = [regex]::Match($msg, '0x[0-9a-fA-F]+')
+            if ($mClus.Success) { $cluster = $mClus.Value }
+        }
+    }
+
+    if (-not $blockerPath) { return '' }
+    return (Format-VolumeShrinkBlockerHint -UnmovablePath $blockerPath -DriveLetter $cleanDrive -LastCluster $cluster)
 }
 
 function Find-FreeDriveLetter {
@@ -978,12 +1175,20 @@ function Write-Utf8NoBomLf([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, ($Text -replace "`r`n", "`n"), $enc)
 }
 
-function Get-BcdFirmwareEntries {
-    $raw = (& bcdedit.exe /enum firmware 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw ("bcdedit /enum firmware failed: " + ($raw -join "`n"))
+function Invoke-BcdEdit([string[]]$Arguments) {
+    $raw = (& bcdedit.exe @Arguments 2>&1)
+    return [pscustomobject]@{
+        ExitCode = $LASTEXITCODE
+        Output   = ($raw -join "`n")
     }
-    $text = $raw -join "`n"
+}
+
+function Get-BcdFirmwareEntries {
+    $res = Invoke-BcdEdit @('/enum', 'firmware')
+    if ($res.ExitCode -ne 0) {
+        throw ("bcdedit /enum firmware failed: " + $res.Output)
+    }
+    $text = $res.Output
     $blocks = $text -split "(\r?\n){2,}"
     $entries = @()
     foreach ($b in $blocks) {
@@ -1021,43 +1226,49 @@ function Register-GooglebookUefiBootEntry {
         [string]$PartitionDeviceArg,
         [string]$RecordedGuid,
         [ValidateSet('GooglebookOS', 'Windows')]
-        [string]$DefaultOS = 'GooglebookOS'
+        [string]$DefaultOS = 'GooglebookOS',
+        [ValidateSet('GrubMenu', 'DirectWindows')]
+        [string]$UefiBootOrder = 'GrubMenu'
     )
     $guid = Find-ExistingGooglebookBcdGuid $RecordedGuid
     if (-not $guid) {
-        $copyOut = (& bcdedit.exe /copy '{bootmgr}' /d $script:BootEntryTitle 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) {
-            throw "bcdedit /copy {bootmgr} failed: $copyOut"
+        $copyRes = Invoke-BcdEdit @('/copy', '{bootmgr}', '/d', $script:BootEntryTitle)
+        if ($copyRes.ExitCode -ne 0) {
+            throw "bcdedit /copy {bootmgr} failed: $($copyRes.Output)"
         }
-        $m = [regex]::Match($copyOut, '\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}')
+        $m = [regex]::Match($copyRes.Output, '\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}')
         if (-not $m.Success) {
-            throw "Could not parse new BCD GUID from: $copyOut"
+            throw "Could not parse new BCD GUID from: $($copyRes.Output)"
         }
         $guid = $m.Value
     }
 
     if ($PartitionDeviceArg) {
-        $devOut = (& bcdedit.exe /set $guid device $PartitionDeviceArg 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) {
-            throw "bcdedit /set $guid device $PartitionDeviceArg failed: $devOut"
+        $devRes = Invoke-BcdEdit @('/set', $guid, 'device', $PartitionDeviceArg)
+        if ($devRes.ExitCode -ne 0) {
+            throw "bcdedit /set $guid device $PartitionDeviceArg failed: $($devRes.Output)"
         }
     }
 
-    $pathOut = (& bcdedit.exe /set $guid path $EfiPath 2>&1) -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        throw "bcdedit /set $guid path $EfiPath failed: $pathOut"
+    $pathRes = Invoke-BcdEdit @('/set', $guid, 'path', $EfiPath)
+    if ($pathRes.ExitCode -ne 0) {
+        throw "bcdedit /set $guid path $EfiPath failed: $($pathRes.Output)"
     }
 
-    if ($DefaultOS -eq 'GooglebookOS') {
-        $ordOut = (& bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addfirst 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) {
-            throw "bcdedit displayorder addfirst failed: $ordOut"
+    # Keep Googlebook GRUB first in {fwbootmgr} displayorder whenever UefiBootOrder is GrubMenu
+    # (the default) so grub.cfg's 'set default=windows' / 'set default=spx-single-user' governs
+    # countdown boot without UEFI bypassing the dual-boot menu. Only put {bootmgr} first when
+    # DirectWindows is explicitly requested with -DefaultOS Windows.
+    if ($UefiBootOrder -eq 'DirectWindows' -and $DefaultOS -eq 'Windows') {
+        $null = Invoke-BcdEdit @('/set', '{fwbootmgr}', 'displayorder', $guid, '/addlast')
+        $ordRes = Invoke-BcdEdit @('/set', '{fwbootmgr}', 'displayorder', '{bootmgr}', '/addfirst')
+        if ($ordRes.ExitCode -ne 0) {
+            throw "bcdedit displayorder windows-first failed: $($ordRes.Output)"
         }
     } else {
-        $null = & bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addlast 2>&1
-        $ordOut = (& bcdedit.exe /set '{fwbootmgr}' displayorder '{bootmgr}' /addfirst 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) {
-            throw "bcdedit displayorder windows-first failed: $ordOut"
+        $ordRes = Invoke-BcdEdit @('/set', '{fwbootmgr}', 'displayorder', $guid, '/addfirst')
+        if ($ordRes.ExitCode -ne 0) {
+            throw "bcdedit displayorder addfirst failed: $($ordRes.Output)"
         }
     }
     return $guid
@@ -1219,7 +1430,9 @@ function Invoke-ConfigureDualBoot {
         [string]$SelectedDefaultOS = 'GooglebookOS',
         [int]$SelectedTimeout = 5,
         [ValidateSet('Auto', 'WindowsEspShim', 'Sq2ProbeDirect')]
-        [string]$SelectedEspMode = 'Auto'
+        [string]$SelectedEspMode = 'Auto',
+        [ValidateSet('GrubMenu', 'DirectWindows')]
+        [string]$SelectedUefiBootOrder = 'GrubMenu'
     )
     Assert-Administrator
 
@@ -1300,7 +1513,7 @@ function Invoke-ConfigureDualBoot {
                 $null = New-Item -ItemType Directory -Path $shimDir -Force
                 Copy-Item -LiteralPath $bootEfi -Destination (Join-Path $shimDir 'BOOTAA64.EFI') -Force
                 Write-Utf8NoBomLf (Join-Path $shimDir 'grub.cfg') $grubCfgText
-                $guid = Register-GooglebookUefiBootEntry -EfiPath $script:ShimRelativeEfi -PartitionDeviceArg $null -RecordedGuid $recordedGuid -DefaultOS $SelectedDefaultOS
+                $guid = Register-GooglebookUefiBootEntry -EfiPath $script:ShimRelativeEfi -PartitionDeviceArg $null -RecordedGuid $recordedGuid -DefaultOS $SelectedDefaultOS -UefiBootOrder $SelectedUefiBootOrder
                 $state = [ordered]@{
                     schema             = 1
                     updated_at         = (Get-Date -Format o)
@@ -1311,16 +1524,17 @@ function Invoke-ConfigureDualBoot {
                     default_os         = $SelectedDefaultOS
                     timeout_seconds    = $SelectedTimeout
                     esp_mode           = 'WindowsEspShim'
+                    uefi_boot_order    = $SelectedUefiBootOrder
                     bcd_guid           = $guid
                 }
                 Write-Utf8NoBomLf $statePath (($state | ConvertTo-Json -Depth 4) + "`n")
-                Write-Host "Registered UEFI boot entry $guid -> WindowsESP$($script:ShimRelativeEfi) (Default=$SelectedDefaultOS)" -ForegroundColor Green
+                Write-Host "Registered UEFI boot entry $guid -> WindowsESP$($script:ShimRelativeEfi) (Default=$SelectedDefaultOS, UefiBootOrder=$SelectedUefiBootOrder)" -ForegroundColor Green
             }
         } else {
             if ($PSCmdlet.ShouldProcess("Disk $Sq2DiskNumber Part $Sq2PartNumber", 'Register direct SQ2PROBE UEFI boot entry')) {
                 $drivePart = $sq2Mount.Path.TrimEnd('\')
-                $guid = Register-GooglebookUefiBootEntry -EfiPath $script:DirectRelativeEfi -PartitionDeviceArg "partition=$drivePart" -RecordedGuid $recordedGuid -DefaultOS $SelectedDefaultOS
-                Write-Host "Registered UEFI boot entry $guid -> SQ2PROBE$($script:DirectRelativeEfi) (Default=$SelectedDefaultOS)" -ForegroundColor Green
+                $guid = Register-GooglebookUefiBootEntry -EfiPath $script:DirectRelativeEfi -PartitionDeviceArg "partition=$drivePart" -RecordedGuid $recordedGuid -DefaultOS $SelectedDefaultOS -UefiBootOrder $SelectedUefiBootOrder
+                Write-Host "Registered UEFI boot entry $guid -> SQ2PROBE$($script:DirectRelativeEfi) (Default=$SelectedDefaultOS, UefiBootOrder=$SelectedUefiBootOrder)" -ForegroundColor Green
             }
         }
     } finally {
@@ -1354,12 +1568,14 @@ function Invoke-SameDiskInstall {
         [int]$DiskNumber,
         [string]$SelectedDefaultOS = 'GooglebookOS',
         [int]$SelectedTimeout = 5,
-        [string]$SelectedEspMode = 'Auto'
+        [string]$SelectedEspMode = 'Auto',
+        [string]$SelectedUefiBootOrder = 'GrubMenu'
     )
     Assert-Administrator
     $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
     if ($disk.PartitionStyle -ne 'GPT') { throw "Disk $DiskNumber must use GPT partition style." }
     if ($disk.LogicalSectorSize -ne 512) { throw "Disk $DiskNumber must have 512-byte logical sectors." }
+    Assert-SameDiskBitLockerSafe -DiskNumber $DiskNumber -SkipCheck:$SkipBitLockerCheck
 
     $existingLayout = [SpxDualBootNative]::GetDriveLayout($DiskNumber)
     $existingGoogle = @($existingLayout.Partitions | Where-Object { $script:KnownGooglebookPartNames -contains $_.Name })
@@ -1392,19 +1608,25 @@ function Invoke-SameDiskInstall {
                 throw "ShrinkOSVolumeGB ($ShrinkOSVolumeGB GB) plus adjacent free space is smaller than minimum required ($([math]::Ceiling($minBytes / 1GB)) GB)."
             }
             if ($neededBytes -gt $maxShrinkBytes) {
-                throw "Requested ShrinkOSVolumeGB ($ShrinkOSVolumeGB GB) exceeds maximum shrinkable space ($(Format-ByteSize $maxShrinkBytes)) on ${osDrive}:."
+                $shrinkHint = Get-VolumeShrinkBlockerHint -DriveLetter $osDrive
+                $hintSuffix = if ($shrinkHint) { " $shrinkHint" } else { '' }
+                throw "Requested ShrinkOSVolumeGB ($ShrinkOSVolumeGB GB) exceeds maximum shrinkable space ($(Format-ByteSize $maxShrinkBytes)) on ${osDrive}:.$hintSuffix"
             }
         } elseif ($DataSizeGB -gt 0) {
             $neededBytes = [Math]::Max(0L, $desiredGapBytes - $adjacentBytes + 16MB)
             if ($neededBytes -gt $maxShrinkBytes) {
-                throw "Requested DataSizeGB ($DataSizeGB GB) exceeds available space on ${osDrive}: (max shrinkable $(Format-ByteSize $maxShrinkBytes))."
+                $shrinkHint = Get-VolumeShrinkBlockerHint -DriveLetter $osDrive
+                $hintSuffix = if ($shrinkHint) { " $shrinkHint" } else { '' }
+                throw "Requested DataSizeGB ($DataSizeGB GB) exceeds available space on ${osDrive}: (max shrinkable $(Format-ByteSize $maxShrinkBytes)).$hintSuffix"
             }
         } else {
             $neededBytes = $minBytes + 16MB
             $preferred = 32GB
             if ($maxShrinkBytes -ge $preferred) { $neededBytes = $preferred }
             if ($maxShrinkBytes -lt ($minBytes + 16MB)) {
-                throw "Windows OS partition (${osDrive}:) can only shrink by $(Format-ByteSize $maxShrinkBytes), which is below the minimum $(Format-ByteSize $minBytes) required."
+                $shrinkHint = Get-VolumeShrinkBlockerHint -DriveLetter $osDrive
+                $hintSuffix = if ($shrinkHint) { " $shrinkHint" } else { '' }
+                throw "Windows OS partition (${osDrive}:) can only shrink by $(Format-ByteSize $maxShrinkBytes), which is below the minimum $(Format-ByteSize $minBytes) required.$hintSuffix"
             }
             if ($neededBytes -gt $maxShrinkBytes) {
                 $neededBytes = Align-Down $maxShrinkBytes 1048576
@@ -1510,7 +1732,7 @@ function Invoke-SameDiskInstall {
     }
     if ($sq2PartNum -le 0) { throw 'Could not resolve SQ2PROBE partition number.' }
 
-    Invoke-ConfigureDualBoot -Sq2DiskNumber $DiskNumber -Sq2PartNumber $sq2PartNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $SelectedTimeout -SelectedEspMode $SelectedEspMode
+    Invoke-ConfigureDualBoot -Sq2DiskNumber $DiskNumber -Sq2PartNumber $sq2PartNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $SelectedTimeout -SelectedEspMode $SelectedEspMode -SelectedUefiBootOrder $SelectedUefiBootOrder
     Write-Host ''
     Write-Host "SUCCESS: Windows + Googlebook OS dual-boot is installed on Disk $DiskNumber." -ForegroundColor Green
 }
@@ -1522,7 +1744,8 @@ function Invoke-FullDiskInstall {
         [int]$DiskNumber,
         [string]$SelectedDefaultOS = 'GooglebookOS',
         [int]$SelectedTimeout = 5,
-        [string]$SelectedEspMode = 'Auto'
+        [string]$SelectedEspMode = 'Auto',
+        [string]$SelectedUefiBootOrder = 'GrubMenu'
     )
     Assert-Administrator
     $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
@@ -1578,7 +1801,7 @@ function Invoke-FullDiskInstall {
     }
     $sq2PartNum = [int]$probes[0].PartitionNumber
     $effectiveEspMode = if ($SelectedEspMode -eq 'Auto') { 'Sq2ProbeDirect' } else { $SelectedEspMode }
-    Invoke-ConfigureDualBoot -Sq2DiskNumber $DiskNumber -Sq2PartNumber $sq2PartNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $SelectedTimeout -SelectedEspMode $effectiveEspMode
+    Invoke-ConfigureDualBoot -Sq2DiskNumber $DiskNumber -Sq2PartNumber $sq2PartNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $SelectedTimeout -SelectedEspMode $effectiveEspMode -SelectedUefiBootOrder $SelectedUefiBootOrder
     Write-Host ''
     Write-Host "SUCCESS: Full Googlebook OS image flashed to Disk $DiskNumber with Windows dual-boot menu." -ForegroundColor Green
 }
@@ -1687,9 +1910,9 @@ function Invoke-MainAction {
                 $mode = if ($disk.IsBoot -or $disk.IsSystem) { 'SameDisk' } else { 'FullDisk' }
             }
             if ($mode -eq 'SameDisk') {
-                Invoke-SameDiskInstall -ImageInfo $imgInfo -DiskNumber $diskNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode
+                Invoke-SameDiskInstall -ImageInfo $imgInfo -DiskNumber $diskNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode -SelectedUefiBootOrder $UefiBootOrder
             } else {
-                Invoke-FullDiskInstall -ImageInfo $imgInfo -DiskNumber $diskNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode
+                Invoke-FullDiskInstall -ImageInfo $imgInfo -DiskNumber $diskNum -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode -SelectedUefiBootOrder $UefiBootOrder
             }
         }
         'ConfigureBoot' {
@@ -1701,7 +1924,7 @@ function Invoke-MainAction {
             if ($probes.Count -ne 1) {
                 throw "Expected exactly one SQ2PROBE partition (found $($probes.Count)). Specify -TargetDiskNumber."
             }
-            Invoke-ConfigureDualBoot -Sq2DiskNumber $probes[0].DiskNumber -Sq2PartNumber $probes[0].PartitionNumber -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode
+            Invoke-ConfigureDualBoot -Sq2DiskNumber $probes[0].DiskNumber -Sq2PartNumber $probes[0].PartitionNumber -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode -SelectedUefiBootOrder $UefiBootOrder
         }
         'SwitchDefault' {
             Assert-Administrator
@@ -1712,7 +1935,7 @@ function Invoke-MainAction {
             if ($probes.Count -ne 1) {
                 throw "Expected exactly one SQ2PROBE partition (found $($probes.Count)). Specify -TargetDiskNumber."
             }
-            Invoke-ConfigureDualBoot -Sq2DiskNumber $probes[0].DiskNumber -Sq2PartNumber $probes[0].PartitionNumber -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode
+            Invoke-ConfigureDualBoot -Sq2DiskNumber $probes[0].DiskNumber -Sq2PartNumber $probes[0].PartitionNumber -SelectedDefaultOS $SelectedDefaultOS -SelectedTimeout $TimeoutSeconds -SelectedEspMode $EspMode -SelectedUefiBootOrder $UefiBootOrder
         }
         'Uninstall' {
             Invoke-UninstallDualBoot
